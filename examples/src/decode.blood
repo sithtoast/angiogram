@@ -1,0 +1,154 @@
+/// Decodes the video in a transport stream (MPEG-TS, as TV comes in) from the standard input, and writes it without compression (Y4M).
+///
+///   decode [nochip] < IN.ts > OUT.y4m
+namespace angiogram.examples.decode
+
+struct Bad { what: str }
+
+/// Finds the video in a transport stream, and gathers it picture by picture.
+struct Finder {
+    table: u64 = 8192,
+    video: u64 = 8192,
+    codec: Option<angiogram.Codec> = .None,
+    gathered: std.bytes.Bytes,
+    at: i64 = 0,
+    decode_at: i64 = 0,
+    /// What the 33 bits of the last time were, and how often they began again.
+    last: i64 = 0,
+    turns: i64 = 0,
+    ready: Vec<Coded>,
+}
+
+struct Coded { data: std.bytes.Bytes, at: i64, decode_at: i64 }
+
+const TURN: i64 = 8589934592
+
+fn stamp(d: [u8], i: u64) -> i64 {
+    ((d[i].to_i64() >> 1) & 7) << 30 | d[i + 1].to_i64() << 22 | (d[i + 2].to_i64() >> 1) << 15 | d[i + 3].to_i64() << 7 | d[i + 4].to_i64() >> 1
+}
+
+fn Finder.packet(mut f: Finder, p: [u8]) {
+    let pid = (p[1] & 31).to_u64() << 8 | p[2].to_u64()
+    let begins = p[1] & 64 != 0
+    let from: u64 = if p[3] & 32 != 0 { 5 + p[4].to_u64() } else { 4 }
+    if p[3] & 16 == 0 || from >= 188 { return }
+    let d = p[from..]
+    if pid == f.video { f.video_part(d, begins); return }
+    if !begins || (pid != 0 && pid != f.table) { return }
+    let s = 1 + d[0].to_u64()
+    if s + 12 > d.len() { return }
+    let end = s + 3 + ((d[s + 1] & 15).to_u64() << 8 | d[s + 2].to_u64())
+    if end < 4 || end - 4 > d.len() { return }
+    if pid == 0 {
+        let i = s + 8
+        while i + 4 <= end - 4 {
+            // Number 0 isn't a program.
+            if d[i] != 0 || d[i + 1] != 0 { f.table = (d[i + 2] & 31).to_u64() << 8 | d[i + 3].to_u64(); return }
+            i += 4
+        }
+    } else if f.codec is .None {
+        let i = s + 12 + ((d[s + 10] & 15).to_u64() << 8 | d[s + 11].to_u64())
+        while i + 5 <= end - 4 {
+            let codec: Option<angiogram.Codec> = match d[i] { 1 => .Some(.Mpeg2), 2 => .Some(.Mpeg2), 27 => .Some(.H264), 36 => .Some(.Hevc), _ => .None }
+            if codec is .Some(_) { f.codec = codec; f.video = (d[i + 1] & 31).to_u64() << 8 | d[i + 2].to_u64(); return }
+            i += 5 + ((d[i + 3] & 15).to_u64() << 8 | d[i + 4].to_u64())
+        }
+    }
+}
+
+fn Finder.video_part(mut f: Finder, d: [u8], begins: bool) {
+    if !begins { f.gathered.push_bytes(d); return }
+    f.end_picture()
+    if d.len() < 19 || d[7] & 128 == 0 { return }
+    let at = stamp(d, 9)
+    let decode_at = if d[7] & 64 != 0 { stamp(d, 14) } else { at }
+    if decode_at < f.last - TURN / 2 { f.turns += TURN }
+    f.last = decode_at
+    f.decode_at = decode_at + f.turns
+    f.at = at + f.turns + (if at < decode_at - TURN / 2 { TURN } else { 0 })
+    let body = 9 + d[8].to_u64()
+    if body < d.len() { f.gathered.push_bytes(d[body..]) }
+}
+
+fn Finder.end_picture(mut f: Finder) {
+    if f.gathered.len() == 0 { return }
+    let data = std.mem.replace(mut f.gathered, std.bytes.Bytes.new())
+    f.ready.push(Coded { data: move data, at: f.at, decode_at: f.decode_at })
+}
+
+/// Writes what's finished. Y4M wants the two colour parts apart.
+fn write_ready(mut d: angiogram.Decoder, mut count: u64, mut size: u64) needs { angiogram.Mac, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
+    while d.take()? is .Some(p) {
+        let w = p.width
+        let h = p.height
+        if count == 0 {
+            // The rate is only a guess here: the times are what counts.
+            let scan = if !p.interlaced { "p" } else if p.top_first { "t" } else { "b" }
+            std.sys.Stdio.write_out("YUV4MPEG2 W$w H$h F30:1 I$scan C420jpeg\n")?
+            size = w << 32 | h
+        }
+        if size != w << 32 | h { fail Bad { what: "the size changed to ${w}x$h, which Y4M can't do" } }
+        let all = p.pixels.len()
+        let out = std.bytes.Bytes.with_capacity(all + 6)
+        out.push_bytes("FRAME\n")
+        out.push_bytes(p.pixels.view_range(0, w * h))
+        for part in 0..2 {
+            let i = w * h + part
+            while i < all { out.push_byte(p.pixels.byte(i)); i += 2 }
+        }
+        std.sys.Stdio.write_out(out)?
+        count += 1
+    }
+}
+
+fn convert(use_chip: bool) needs { angiogram.Mac, std.sys.Clock, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
+    let f = Finder { gathered: std.bytes.Bytes.new(), ready: [] }
+    let b = std.bytes.Bytes.new()
+    while f.codec is .None {
+        if std.sys.Stdio.read_in(mut b)? == 0 { fail Bad { what: "there's no video in that" } }
+        feed(mut f, mut b)
+    }
+    let .Some(codec) = f.codec else { return }
+    let d = angiogram.open_decoder(codec, use_chip)?
+    defer d.close()
+    let begun = std.sys.Clock.now()
+    let count: u64 = 0
+    let size: u64 = 0
+    let more = true
+    while more {
+        more = std.sys.Stdio.read_in(mut b)? > 0
+        feed(mut f, mut b)
+        if !more { f.end_picture() }
+        for c in std.mem.replace(mut f.ready, []) {
+            d.push(c.data, c.at, c.decode_at)?
+            write_ready(mut d, mut count, mut size)?
+        }
+    }
+    d.finish()
+    let chip = d.uses_chip()
+    write_ready(mut d, mut count, mut size)?
+    std.sys.Stdio.eprintln("$count pictures, ${d.skipped()} skipped, ${d.damaged()} damaged, chip: $chip, ${(std.sys.Clock.now() - begun) / 1000000} ms")
+}
+
+/// Hands on the whole packets in `b`.
+fn feed(mut f: Finder, mut b: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i + 188 <= b.len() {
+        if b.byte(i) != 71 { i += 1; continue }
+        f.packet(b.view_range(i, i + 188))
+        i += 188
+    }
+    b.consume(i)
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let use_chip = args.len() == 0 || args[0] != "nochip"
+    provide { angiogram.Mac } {
+        try { convert(use_chip)?; 0 } catch {
+            angiogram.Error { what, code } => { std.sys.Stdio.eprintln("decode: $what ($code)"); 1 },
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("decode: can't read or write"); 1 },
+            Bad { what } => { std.sys.Stdio.eprintln("decode: $what"); 1 },
+        }
+    }
+}

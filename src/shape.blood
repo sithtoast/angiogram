@@ -1,0 +1,70 @@
+/// Writes the shape of a dot into the header of H.264. macOS takes it, but only tells its own programs.
+namespace angiogram
+
+priv fn write_bits(mut b: Bits, v: u64, n: u64) {
+    for i in 0..n {
+        if b.at % 8 == 0 { b.d.push(0) }
+        let bit = ((v >> (n - 1 - i)) & 1).to_u8()
+        let last = b.d.len() - 1
+        b.d[last] = b.d[last] | bit << (7 - b.at % 8).to_u8()
+        b.at += 1
+    }
+}
+
+/// The sequence header `sps` with dots of `w` by `h`, or `None` if it's of a kind that the chip isn't known to make.
+priv fn with_dot(sps: [u8], w: u64, h: u64) -> Option<std.bytes.Bytes> {
+    if w > 65535 || h > 65535 { return .None }
+    // Without the 3 that's put in after two zeros so that nothing looks like a mark.
+    let plain: Vec<u8> = []
+    let zeros: u64 = 0
+    for x in sps {
+        if zeros >= 2 && x == 3 { zeros = 0; continue }
+        zeros = if x == 0 { zeros + 1 } else { 0 }
+        plain.push(x)
+    }
+    // It ends with a one, and zeros up to a whole byte.
+    while plain.len() > 0 && plain[plain.len() - 1] == 0 { plain.pop() ?? 0 }
+    if plain.len() < 5 { return .None }
+    let end = plain.len() * 8
+    let high = plain[1] == 100
+    if !high && plain[1] != 77 && plain[1] != 66 { return .None }
+    let b = Bits { d: move plain, at: 32 }
+    let _ = read_number(mut b)
+    if high {
+        if read_number(mut b) == 3 { return .None }
+        let _ = read_number(mut b)
+        let _ = read_number(mut b)
+        if read_bits(mut b, 2) & 1 != 0 { return .None }
+    }
+    let _ = read_number(mut b)
+    match read_number(mut b) { 0 => { let _ = read_number(mut b) }, 1 => return .None, _ => {} }
+    let _ = read_number(mut b)
+    let _ = read_bits(mut b, 1)
+    let _ = read_number(mut b)
+    let _ = read_number(mut b)
+    if read_bits(mut b, 1) == 0 { let _ = read_bits(mut b, 1) }
+    let _ = read_bits(mut b, 1)
+    if read_bits(mut b, 1) == 1 { for _ in 0..4 { let _ = read_number(mut b) } }
+    // It has to say more about the picture, and nothing yet about dots.
+    if read_bits(mut b, 1) == 0 { return .None }
+    let place = b.at
+    if read_bits(mut b, 1) == 1 { return .None }
+    let out = Bits { d: [] }
+    b.at = 0
+    for _ in 0..place { write_bits(mut out, read_bits(mut b, 1), 1) }
+    // Yes, and of a shape that's written out.
+    write_bits(mut out, 1, 1)
+    write_bits(mut out, 255, 8)
+    write_bits(mut out, w, 16)
+    write_bits(mut out, h, 16)
+    let _ = read_bits(mut b, 1)
+    while b.at < end { write_bits(mut out, read_bits(mut b, 1), 1) }
+    let whole = std.bytes.Bytes.new()
+    zeros = 0
+    for x in out.d {
+        if zeros >= 2 && x <= 3 { whole.push_byte(3); zeros = 0 }
+        whole.push_byte(x)
+        zeros = if x == 0 { zeros + 1 } else { 0 }
+    }
+    .Some(move whole)
+}

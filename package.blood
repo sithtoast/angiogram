@@ -1,0 +1,27 @@
+/// `angiogram`: decodes, deinterlaces and encodes video, in Blood alone. There is no C here: what it doesn't do itself goes straight to macOS.
+Package {
+    name: "angiogram"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "CFBooleanGetValue", "CFDataCreate", "CFDataGetBytePtr", "CFDictionaryCreateMutable", "CFDictionaryGetValue",
+            "CFDictionarySetValue", "CFNumberCreate", "CFNumberGetValue", "CFRelease", "CFRetain", "CFStringCreateWithCString",
+            "CMBlockBufferCopyDataBytes", "CMBlockBufferCreateWithMemoryBlock", "CMBlockBufferGetDataLength",
+            "CMBlockBufferReplaceDataBytes", "CMFormatDescriptionGetExtension", "CMSampleBufferCreateReady",
+            "CMSampleBufferGetDataBuffer", "CMSampleBufferGetFormatDescription", "CMSampleBufferGetPresentationTimeStamp",
+            "CMSimpleQueueCreate", "CMSimpleQueueDequeue", "CMSimpleQueueEnqueue", "CMVideoFormatDescriptionCreate",
+            "CMVideoFormatDescriptionCreateFromH264ParameterSets", "CMVideoFormatDescriptionCreateFromHEVCParameterSets",
+            "CMVideoFormatDescriptionGetH264ParameterSetAtIndex", "CMVideoFormatDescriptionGetHEVCParameterSetAtIndex",
+            "CVPixelBufferCreate", "CVPixelBufferGetBaseAddressOfPlane", "CVPixelBufferGetBytesPerRowOfPlane",
+            "CVPixelBufferGetHeight", "CVPixelBufferGetWidth", "CVPixelBufferLockBaseAddress", "CVPixelBufferPoolCreatePixelBuffer",
+            "CVPixelBufferUnlockBaseAddress", "VTCompressionSessionCompleteFrames", "VTCompressionSessionCreate",
+            "VTCompressionSessionEncodeFrame", "VTCompressionSessionGetPixelBufferPool", "VTCompressionSessionInvalidate",
+            "VTCompressionSessionPrepareToEncodeFrames", "VTDecompressionSessionCanAcceptFormatDescription",
+            "VTDecompressionSessionCreate", "VTDecompressionSessionDecodeFrame", "VTDecompressionSessionInvalidate",
+            "VTDecompressionSessionWaitForAsynchronousFrames", "VTSessionCopyProperty", "VTSessionSetProperty", "dlsym", "memcpy",
+            "angiogram_got_frame", "angiogram_got_picture",
+        ]
+        macos: Link { frameworks: ["VideoToolbox", "CoreVideo", "CoreMedia", "CoreFoundation"] }
+    }
+}

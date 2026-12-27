@@ -1,0 +1,133 @@
+/// Encodes small pictures with the real chip. These need a Mac.
+namespace angiogram
+
+/// A slope that moves with `n`, and grey for the colours.
+priv fn slope(w: u64, h: u64, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(w * h * 3 / 2)
+    for y in 0..h { for x in 0..w { out.push((16 + (x + y + n * 4) % 200).to_u8()) } }
+    for _ in 0..w * h / 2 { out.push(128) }
+    out
+}
+
+priv fn encode_all(options: Options, count: u64) -> Vec<Packet> needs { Mac } fails { Error } {
+    let e = open_encoder(options)?
+    defer e.close()
+    let out: Vec<Packet> = []
+    for n in 0..count {
+        e.push(slope(options.width, options.height, n), n.to_i64() * 3000)?
+        while e.take()? is .Some(p) { out.push(p) }
+    }
+    e.finish()?
+    while e.take()? is .Some(p) { out.push(p) }
+    if e.missing() != 0 { fail Error { what: "${e.missing()} pictures are missing" } }
+    out
+}
+
+priv fn starts_with(d: [u8], what: [u8]) -> bool { d.len() >= what.len() && std.bytes.cmp(d[..what.len()], what) == .Equal }
+
+test "every picture comes out, in order, and the first is a keyframe" {
+    provide { Mac } {
+        let all = encode_all(Options { width: 320, height: 240 }, 45)?
+        assert all.len() == 45
+        for i in 0..45 {
+            assert all[i].at == i.to_i64() * 3000
+            assert all[i].decode_at == all[i].at
+        }
+        assert all[0].key
+        // The mark, and then the header that H.264 begins with, which is kind 7.
+        assert starts_with(all[0].data, [0, 0, 0, 1])
+        assert all[0].data.byte(4) & 31 == 7
+        assert !all[1].key
+        assert starts_with(all[1].data, [0, 0, 0, 1])
+    }
+}
+
+test "HEVC too" {
+    provide { Mac } {
+        let all = encode_all(Options { width: 640, height: 360, codec: .Hevc }, 10)?
+        assert all.len() == 10
+        assert all[0].key
+        assert starts_with(all[0].data, [0, 0, 0, 1, 64])
+    }
+}
+
+/// Pictures that are reordered still have to be decoded in turn, and before they're shown.
+priv fn check_order(codec: Codec) needs { Mac } fails { Error } {
+    let all = encode_all(Options { width: 640, height: 360, reorder: true, codec }, 40)?
+    assert all.len() == 40
+    let moved = false
+    for i in 0..40 {
+        assert all[i].decode_at <= all[i].at
+        if i > 0 {
+            assert all[i].decode_at > all[i - 1].decode_at
+            if all[i].at < all[i - 1].at { moved = true }
+        }
+    }
+    assert moved
+}
+
+test "reordered pictures are decoded in turn, before they're shown" {
+    provide { Mac } {
+        check_order(.H264)?
+        check_order(.Hevc)?
+    }
+}
+
+test "a keyframe when it's asked for" {
+    provide { Mac } {
+        let e = open_encoder(Options { width: 320, height: 240, key_seconds: 60 })?
+        defer e.close()
+        for n in 0..10 {
+            let p = slope(320, 240, n)
+            if n == 6 { e.push_key(p, n.to_i64() * 3000)? } else { e.push(p, n.to_i64() * 3000)? }
+        }
+        e.finish()?
+        let keys: Vec<i64> = []
+        while e.take()? is .Some(p) { if p.key { keys.push(p.at) } }
+        assert keys == [0, 18000]
+    }
+}
+
+test "both layouts give the same" {
+    let mixed: Vec<u8> = [0, 0, 0, 0, 0, 0]
+    mix([1, 2, 3], [7, 8, 9], mut mixed.view_of_mut())
+    assert mixed == [1, 7, 2, 8, 3, 9]
+}
+
+priv fn refuses(options: Options) -> bool needs { Mac } {
+    try { open_encoder(options)?.close(); false } catch { Error { .. } => true }
+}
+
+test "what can't be done is refused" {
+    provide { Mac } {
+        assert refuses(Options { width: 321, height: 240 })
+        assert refuses(Options { width: 0, height: 240 })
+        assert refuses(Options { width: 320, height: 240, bitrate: 0 })
+        let e = open_encoder(Options { width: 320, height: 240 })?
+        defer e.close()
+        let short = try { e.push([1, 2, 3], 0)?; false } catch { Error { .. } => true }
+        assert short
+        e.push(slope(320, 240, 0), 3000)?
+        let early = try { e.push(slope(320, 240, 1), 3000)?; false } catch { Error { .. } => true }
+        assert early
+    }
+}
+
+test "nothing is taken where nothing was pushed, and it closes with pictures inside" {
+    provide { Mac } {
+        let e = open_encoder(Options { width: 320, height: 240 })?
+        defer e.close()
+        assert e.take()? is .None
+        e.finish()?
+        for n in 0..5 { e.push(slope(320, 240, n), n.to_i64() * 3000)? }
+    }
+}
+
+test "damaged data is refused" {
+    let long: Vec<u8> = [0, 0, 0, 9, 101, 1]
+    let bad = try { mark_units(mut long.view_of_mut(), .H264)?; false } catch { Error { .. } => true }
+    assert bad
+    let fine: Vec<u8> = [0, 0, 0, 2, 101, 1]
+    assert mark_units(mut fine.view_of_mut(), .H264)?
+    assert fine == [0, 0, 0, 1, 101, 1]
+}

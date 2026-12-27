@@ -1,0 +1,10 @@
+/// What the chip wrote for 720 by 576 and 1920 by 1080, and what FFmpeg's `h264_metadata` makes of that for dots of 64 by 45.
+namespace angiogram
+
+test "the shape of a dot goes into the header as FFmpeg writes it" {
+    let .Some(small) = with_dot([39, 100, 0, 31, 172, 86, 128, 180, 18, 105, 168, 48, 8, 48, 16], 64, 45) else { assert false; return }
+    assert std.bytes.cmp(small, [39, 100, 0, 31, 172, 86, 128, 180, 18, 111, 252, 1, 0, 0, 181, 168, 48, 8, 48, 16]) == .Equal
+    let .Some(large) = with_dot([39, 100, 0, 42, 172, 86, 128, 120, 2, 39, 229, 154, 128, 128, 128, 129], 64, 45) else { assert false; return }
+    assert std.bytes.cmp(large, [39, 100, 0, 42, 172, 86, 128, 120, 2, 39, 229, 255, 192, 16, 0, 11, 90, 128, 128, 128, 129]) == .Equal
+    assert with_dot([39, 100, 0], 64, 45) is .None
+}

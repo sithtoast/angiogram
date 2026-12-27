@@ -1,0 +1,100 @@
+#!/bin/sh
+# Does angiogram work with this Blood? Usage: tools/check
+# It works in a copy, and needs a Mac. With ffmpeg there, it also compares pictures with FFmpeg's.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "${work:?}"' EXIT
+# try WHAT COMMAND...: runs it, and says how it went. Several can run at once.
+try() {
+    what=$1; shift; log=$(mktemp "$work/log.XXXXXX")
+    if "$@" >"$log" 2>&1; then echo "ok      $what"; else echo "FAILED  $what"; tail -n 40 "$log" | sed 's/^/        /'; touch "$work/failed"; fi
+}
+mkdir -p "$work/angiogram" "$work/user/src" && cp -R package.blood workspace.blood src examples "$work/angiogram/" && cd "$work/angiogram" && git init -q && git add -A &&
+    git -c user.name=check -c user.email=check@localhost -c commit.gpgsign=false commit -qm check && commit=$(git rev-parse HEAD) || { echo "check: can't make a copy" >&2; exit 1; }
+
+try "the tests pass" blood test
+try "decode builds" blood build angiogram.examples.decode.main -o "$work/decode"
+try "encode builds" blood build angiogram.examples.encode.main -o "$work/encode"
+try "it compiles for Linux" blood build angiogram.examples.decode.main --target linux-x64 --emit ir -o "$work/linux"
+
+# decoded NAME SOURCE HOW ENCODER_ARGUMENTS...: makes a sample, and decodes it. HOW can be "nochip".
+decoded() {
+    name=$1; source=$2; how=$3; shift 3
+    ffmpeg -v error -y -f lavfi -i "$source" -frames:v 60 -pix_fmt yuv420p "$@" "$work/$name.ts" && "$work/decode" $how <"$work/$name.ts" >"$work/$name.y4m"
+}
+# same ...: the pictures have to be the very same as FFmpeg's.
+same() {
+    decoded "$@" || return 1; name=$1
+    ffmpeg -v error -i "$work/$name.y4m" -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/$name.ours"
+    ffmpeg -v error -i "$work/$name.ts" -pix_fmt yuv420p -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/$name.theirs"
+    : >"$work/$name.y4m"
+    [ "$(wc -l <"$work/$name.ours")" -eq 60 ] && diff "$work/$name.ours" "$work/$name.theirs"
+}
+# close LEAST ...: where decoders may round differently, it's enough to be close. LEAST is for the colours, in dB.
+close() {
+    least=$1; shift; decoded "$@" || return 1; name=$1
+    ffmpeg -hide_banner -i "$work/$name.y4m" -i "$work/$name.ts" -lavfi "[0:v]settb=1/30,setpts=N[a];[1:v]settb=1/30,setpts=N,format=yuv420p[b];[a][b]psnr" -f null - >"$work/$name.psnr" 2>&1
+    : >"$work/$name.y4m"; grep -o 'PSNR.*' "$work/$name.psnr"
+    grep -o 'PSNR.*' "$work/$name.psnr" | tr ' ' '\n' | awk -F: -v least="$least" '/^y:/ { y = $2 == "inf" || $2 > 50 } /^[uv]:/ { if ($2 != "inf" && $2 < least) bad = 1 } END { exit !(y && !bad) }'
+}
+# encoded CODEC COLOURS SIZE: all 90 pictures have to come back, with nothing for FFmpeg to complain about.
+encoded() {
+    out="$work/out.$3.$1"
+    ffmpeg -v error -f lavfi -i "testsrc2=size=$3:rate=30" -frames:v 90 -pix_fmt yuv420p -f yuv4mpegpipe - | "$work/encode" "$out" 4000000 "$1" || return 1
+    ffmpeg -v warning -f "$1" -i "$out" -f null - 2>&1 | grep -iE 'error|corrupt|invalid' && return 1
+    got=$(ffprobe -v error -f "$1" -count_frames -show_entries stream=nb_read_frames,color_space -of csv=p=0 "$out")
+    echo "$got"; [ "$got" = "$2,90" ]
+}
+if command -v ffmpeg >/dev/null; then
+    whole="mandelbrot=size=1280x720:rate=30"; halves="mandelbrot=size=1920x1080:rate=60,interlace"
+    try "H.264 is the same as FFmpeg's" same h264 "$whole" "" -c:v libx264 -bf 3 &
+    try "H.264 without the chip too" same own "$whole" nochip -c:v libx264 -bf 3 &
+    try "HEVC is the same as FFmpeg's" same hevc "$whole" "" -c:v libx265 -x265-params log-level=error &
+    try "MPEG-2 is close to FFmpeg's" close 35 mpeg2 "$whole" "" -c:v mpeg2video -bf 2 -b:v 12M &
+    wait
+    try "interlaced H.264 is the same" same fields "$halves" "" -c:v libx264 -flags +ilme+ildct &
+    try "with the odd rows first too" same odd "$halves=scan=bff" "" -c:v libx264 -flags +ilme+ildct -x264-params bff=1 &
+    try "interlaced MPEG-2 is close" close 35 fields2 "$halves" "" -c:v mpeg2video -flags +ilme+ildct -bf 2 -b:v 15M &
+    wait
+    try "encoded H.264 decodes" encoded h264 bt709 1920x1080
+    try "encoded HEVC decodes" encoded hevc bt709 1280x720
+    try "encoded small video decodes" encoded h264 smpte170m 720x480
+fi
+
+# Blood is stricter about packages that it fetches than about its own workspace.
+cat >"$work/user/package.blood" <<END
+Package {
+    name: "user"
+    entry: "user.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "angiogram", source: .Git { url: "file://$work/angiogram", rev: "$commit" }, allow_ffi: true, allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame"] }]
+}
+END
+cat >"$work/user/src/user.blood" <<'END'
+namespace user
+/// Encodes ten grey pictures, and decodes them again.
+fn count(chip: bool) -> u64 needs { angiogram.Mac } fails { angiogram.Error } {
+    let e = angiogram.open_encoder(angiogram.Options { width: 320, height: 240 })?
+    defer e.close()
+    let d = angiogram.open_decoder(.H264, chip)?
+    defer d.close()
+    let grey: Vec<u8> = Vec.filled(e.picture_size(), 128)
+    for n in 0..10 { e.push(grey, n.to_i64() * 3000)? }
+    e.finish()?
+    let got: u64 = 0
+    while e.take()? is .Some(p) { d.push(p.data, p.at, p.decode_at)?; while d.take()? is .Some(_) { got += 1 } }
+    d.finish()
+    while d.take()? is .Some(_) { got += 1 }
+    got
+}
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { angiogram.Mac } {
+        try { if count(true)? == 10 && count(false)? == 10 { 0 } else { 1 } } catch { angiogram.Error { what, .. } => { std.sys.Stdio.eprintln(what); 1 } }
+    }
+}
+END
+fetch_and_run() { cd "$work/user" && blood pkg lock && blood pkg fetch && blood build user.main -o "$work/used" && "$work/used"; }
+export BLOOD_PKG_ALLOW_LOCAL=1 BLOOD_PKG_CACHE="$work/pkgs"
+try "a project that fetches it runs" fetch_and_run
+[ ! -e "$work/failed" ]

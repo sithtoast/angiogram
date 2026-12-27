@@ -1,0 +1,242 @@
+/// The calls to macOS. Everything else in the package goes through these.
+namespace angiogram
+
+/// Core Media's `CMTime`: `value / scale` seconds. The lowest bit of `flags` says that it means something.
+@repr(C) @derive(Copy)
+priv struct Time { value: i64, scale: i32, flags: u32, epoch: i64 }
+
+/// Marks an address that is only taken to hand it to macOS.
+@repr(C, nopad) @derive(Copy)
+priv struct Callback { tag: u8 }
+
+/// What macOS calls with each picture, and what it hands along: `VTDecompressionOutputCallbackRecord`.
+@repr(C) @derive(Copy)
+priv struct Caller { f: std.ffi.CFn<Callback>, about: u64 }
+
+/// macOS itself. A program that uses `angiogram` puts this in its `provide`.
+pub shareable extern service Mac {
+    @target(os: "macos")
+    priv fn new_decoder(alloc: u64, format: u64, wish: u64, pictures: u64, caller: Caller, mut out: u64) -> i32 = "VTDecompressionSessionCreate"
+    @target(os: "macos")
+    priv fn decode(s: u64, sample: u64, flags: u32, about: u64, mut info: u32) -> i32 = "VTDecompressionSessionDecodeFrame"
+    @target(os: "macos")
+    priv fn wait(s: u64) -> i32 = "VTDecompressionSessionWaitForAsynchronousFrames"
+    @target(os: "macos")
+    priv fn accepts(s: u64, format: u64) -> u8 = "VTDecompressionSessionCanAcceptFormatDescription"
+    @target(os: "macos")
+    priv fn end_decoder(s: u64) = "VTDecompressionSessionInvalidate"
+    @target(os: "macos")
+    priv fn get_property(s: u64, key: u64, alloc: u64, mut out: u64) -> i32 = "VTSessionCopyProperty"
+    @target(os: "macos")
+    priv fn lock(p: u64, flags: u64) -> i32 = "CVPixelBufferLockBaseAddress"
+    @target(os: "macos")
+    priv fn unlock(p: u64, flags: u64) -> i32 = "CVPixelBufferUnlockBaseAddress"
+    @target(os: "macos")
+    priv fn width(p: u64) -> u64 = "CVPixelBufferGetWidth"
+    @target(os: "macos")
+    priv fn height(p: u64) -> u64 = "CVPixelBufferGetHeight"
+    @target(os: "macos")
+    priv fn plane(p: u64, i: u64) -> u64 = "CVPixelBufferGetBaseAddressOfPlane"
+    @target(os: "macos")
+    priv fn row(p: u64, i: u64) -> u64 = "CVPixelBufferGetBytesPerRowOfPlane"
+    @target(os: "macos")
+    priv fn queue(alloc: u64, most: i32, mut out: u64) -> i32 = "CMSimpleQueueCreate"
+    @target(os: "macos")
+    priv fn put_in(q: u64, o: u64) -> i32 = "CMSimpleQueueEnqueue"
+    @target(os: "macos")
+    priv fn take_out(q: u64) -> u64 = "CMSimpleQueueDequeue"
+    @target(os: "macos")
+    priv fn format(alloc: u64, codec: u32, w: i32, h: i32, more: u64, mut out: u64) -> i32 = "CMVideoFormatDescriptionCreate"
+    @target(os: "macos")
+    priv fn h264_format(alloc: u64, count: u64, @ptr sets: [u64], @ptr sizes: [u64], prefix: i32, mut out: u64) -> i32 = "CMVideoFormatDescriptionCreateFromH264ParameterSets"
+    @target(os: "macos")
+    priv fn hevc_format(alloc: u64, count: u64, @ptr sets: [u64], @ptr sizes: [u64], prefix: i32, more: u64, mut out: u64) -> i32 = "CMVideoFormatDescriptionCreateFromHEVCParameterSets"
+    @target(os: "macos")
+    priv fn block(alloc: u64, memory: u64, size: u64, memory_alloc: u64, source: u64, at: u64, n: u64, flags: u32, mut out: u64) -> i32 = "CMBlockBufferCreateWithMemoryBlock"
+    @target(os: "macos")
+    priv fn block_write(@ptr bytes: [u8], b: u64, at: u64, n: u64) -> i32 = "CMBlockBufferReplaceDataBytes"
+    @target(os: "macos")
+    priv fn sample(alloc: u64, b: u64, format: u64, count: i64, times: i64, time: u64, sizes: i64, @ptr size: [u64], mut out: u64) -> i32 = "CMSampleBufferCreateReady"
+    @target(os: "macos")
+    priv fn text(alloc: u64, s: std.ffi.CStr, encoding: u32) -> u64 = "CFStringCreateWithCString"
+    @target(os: "macos")
+    priv fn number(alloc: u64, kind: i64, mut v: i64) -> u64 = "CFNumberCreate"
+    @target(os: "macos")
+    priv fn truth(b: u64) -> u8 = "CFBooleanGetValue"
+    @target(os: "macos")
+    priv fn data(alloc: u64, @ptr bytes: [u8], n: i64) -> u64 = "CFDataCreate"
+    @target(os: "macos")
+    priv fn data_place(d: u64) -> u64 = "CFDataGetBytePtr"
+    @target(os: "macos")
+    priv fn table(alloc: u64, most: i64, keys: u64, values: u64) -> u64 = "CFDictionaryCreateMutable"
+    @target(os: "macos")
+    priv fn table_set(t: u64, key: u64, value: u64) = "CFDictionarySetValue"
+    /// `table_get` and `about` give what's kept there, which isn't released.
+    @target(os: "macos")
+    priv fn table_get(t: u64, key: u64) -> u64 = "CFDictionaryGetValue"
+    @target(os: "macos")
+    priv fn about(format: u64, key: u64) -> u64 = "CMFormatDescriptionGetExtension"
+    @target(os: "macos")
+    priv fn number_value(n: u64, kind: i64, mut v: i64) -> u8 = "CFNumberGetValue"
+    @target(os: "macos")
+    priv fn retain(o: u64) -> u64 = "CFRetain"
+    @target(os: "macos")
+    priv fn release(o: u64) = "CFRelease"
+    /// The address of something that macOS exports. As `from`, -2 means any library that is loaded.
+    @target(os: "macos")
+    priv fn find(from: i64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @target(os: "macos")
+    priv fn get(@ptr mut out: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    /// `got_picture`, in `decoder.blood`.
+    @target(os: "macos") @c_symbol("angiogram_got_picture")
+    priv fn got_picture_address() -> std.ffi.CFn<Callback>
+    @target(os: "macos")
+    priv fn new_encoder(alloc: u64, w: i32, h: i32, codec: u32, wish: u64, source: u64, data_alloc: u64, f: std.ffi.CFn<Callback>, about: u64, mut out: u64) -> i32 = "VTCompressionSessionCreate"
+    @target(os: "macos")
+    priv fn prepare(s: u64) -> i32 = "VTCompressionSessionPrepareToEncodeFrames"
+    @target(os: "macos")
+    priv fn pool(s: u64) -> u64 = "VTCompressionSessionGetPixelBufferPool"
+    @target(os: "macos")
+    priv fn encode(s: u64, picture: u64, move at: Time, move lasts: Time, how: u64, about: u64, info: u64) -> i32 = "VTCompressionSessionEncodeFrame"
+    @target(os: "macos")
+    priv fn complete(s: u64, move until: Time) -> i32 = "VTCompressionSessionCompleteFrames"
+    @target(os: "macos")
+    priv fn end_encoder(s: u64) = "VTCompressionSessionInvalidate"
+    @target(os: "macos")
+    priv fn set_property(s: u64, key: u64, value: u64) -> i32 = "VTSessionSetProperty"
+    @target(os: "macos")
+    priv fn picture(alloc: u64, w: u64, h: u64, format: u32, about: u64, mut out: u64) -> i32 = "CVPixelBufferCreate"
+    @target(os: "macos")
+    priv fn picture_from(alloc: u64, pool: u64, mut out: u64) -> i32 = "CVPixelBufferPoolCreatePixelBuffer"
+    @target(os: "macos")
+    priv fn data_of(sample: u64) -> u64 = "CMSampleBufferGetDataBuffer"
+    @target(os: "macos")
+    priv fn format_of(sample: u64) -> u64 = "CMSampleBufferGetFormatDescription"
+    @target(os: "macos")
+    priv fn shown_at(sample: u64) -> Time = "CMSampleBufferGetPresentationTimeStamp"
+    @target(os: "macos")
+    priv fn block_size(b: u64) -> u64 = "CMBlockBufferGetDataLength"
+    @target(os: "macos")
+    priv fn block_read(b: u64, at: u64, n: u64, @ptr mut out: [u8]) -> i32 = "CMBlockBufferCopyDataBytes"
+    @target(os: "macos")
+    priv fn h264_header(format: u64, i: u64, mut p: u64, mut n: u64, mut count: u64, mut prefix: i32) -> i32 = "CMVideoFormatDescriptionGetH264ParameterSetAtIndex"
+    @target(os: "macos")
+    priv fn hevc_header(format: u64, i: u64, mut p: u64, mut n: u64, mut count: u64, mut prefix: i32) -> i32 = "CMVideoFormatDescriptionGetHEVCParameterSetAtIndex"
+    @target(os: "macos")
+    priv fn put(to: u64, @ptr bytes: [u8], n: u64) -> u64 = "memcpy"
+    /// `got_frame`, in `encoder.blood`.
+    @target(os: "macos") @c_symbol("angiogram_got_frame")
+    priv fn got_frame_address() -> std.ffi.CFn<Callback>
+}
+
+/// `s` as macOS's own kind of text, which has to be released.
+priv fn mac_text(s: std.ffi.CStr) -> u64 needs { Mac } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    // UTF-8.
+    Mac.text(0, s, 134217984)
+}
+
+/// Asks for pictures as `Nv12` with the brightness from 16 to 235, whatever the decoder makes by itself. It has to be released.
+priv fn picture_wish() -> u64 needs { Mac } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let t = Mac.table(0, 1, Mac.find(-2, c"kCFTypeDictionaryKeyCallBacks"), Mac.find(-2, c"kCFTypeDictionaryValueCallBacks"))
+    let key = mac_text(c"PixelFormatType")
+    // '420v'. 4 is a signed number of 64 bits.
+    let kind: i64 = 875704438
+    let value = Mac.number(0, 4, mut kind)
+    Mac.table_set(t, key, value)
+    Mac.release(key)
+    Mac.release(value)
+    t
+}
+
+/// macOS's own yes or no, which isn't released.
+priv fn mac_truth(yes: bool) -> u64 needs { Mac } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let place = if yes { Mac.find(-2, c"kCFBooleanTrue") } else { Mac.find(-2, c"kCFBooleanFalse") }
+    if place == 0 { return 0 }
+    let raw: [u8; 8] = [0; 8]
+    let _ = Mac.get(mut raw, place, 8)
+    let r = std.bytes.Reader.new(raw)
+    r.u64_le() ?? 0
+}
+
+/// Has the processor do the decoding. It has to be released.
+priv fn processor_wish() -> u64 needs { Mac } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let t = Mac.table(0, 1, Mac.find(-2, c"kCFTypeDictionaryKeyCallBacks"), Mac.find(-2, c"kCFTypeDictionaryValueCallBacks"))
+    let key = mac_text(c"EnableHardwareAcceleratedVideoDecoder")
+    Mac.table_set(t, key, mac_truth(false))
+    Mac.release(key)
+    t
+}
+
+/// How wide and how high a dot of this format is, next to each other.
+priv fn dot_of(format: u64) -> (u64, u64) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return (1, 1) }
+    let key = mac_text(c"CVPixelAspectRatio")
+    let t = Mac.about(format, key)
+    Mac.release(key)
+    if t == 0 { return (1, 1) }
+    let w: i64 = 0
+    let h: i64 = 0
+    for wide in [true, false] {
+        let name = if wide { mac_text(c"HorizontalSpacing") } else { mac_text(c"VerticalSpacing") }
+        let n = Mac.table_get(t, name)
+        Mac.release(name)
+        if n == 0 { return (1, 1) }
+        // 4 is a signed number of 64 bits.
+        if wide { let _ = Mac.number_value(n, 4, mut w) } else { let _ = Mac.number_value(n, 4, mut h) }
+    }
+    if w <= 0 || h <= 0 { return (1, 1) }
+    (w.to_u64(), h.to_u64())
+}
+
+/// Releases `o` if there is one.
+priv fn drop_it(o: u64) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    if o != 0 { Mac.release(o) }
+}
+
+priv fn set_text(s: u64, key: std.ffi.CStr, value: std.ffi.CStr) -> bool needs { Mac } {
+    if !(std.os.target() is .MacOs) { return false }
+    let v = mac_text(value)
+    let ok = set(s, key, v)
+    Mac.release(v)
+    ok
+}
+priv fn set_number(s: u64, key: std.ffi.CStr, value: u64) -> bool needs { Mac } {
+    if !(std.os.target() is .MacOs) { return false }
+    let n = value.to_i64()
+    // 4 is a signed number of 64 bits.
+    let v = Mac.number(0, 4, mut n)
+    let ok = set(s, key, v)
+    Mac.release(v)
+    ok
+}
+priv fn set_truth(s: u64, key: std.ffi.CStr, value: bool) -> bool needs { Mac } { set(s, key, mac_truth(value)) }
+
+priv fn set_dot(s: u64, w: u64, h: u64) -> bool needs { Mac } {
+    if !(std.os.target() is .MacOs) { return false }
+    let t = Mac.table(0, 2, Mac.find(-2, c"kCFTypeDictionaryKeyCallBacks"), Mac.find(-2, c"kCFTypeDictionaryValueCallBacks"))
+    for wide in [true, false] {
+        let name = if wide { mac_text(c"HorizontalSpacing") } else { mac_text(c"VerticalSpacing") }
+        let n = (if wide { w } else { h }).to_i64()
+        let v = Mac.number(0, 4, mut n)
+        Mac.table_set(t, name, v)
+        Mac.release(name)
+        Mac.release(v)
+    }
+    let ok = set(s, c"PixelAspectRatio", t)
+    Mac.release(t)
+    ok
+}
+
+priv fn set(s: u64, key: std.ffi.CStr, value: u64) -> bool needs { Mac } {
+    if !(std.os.target() is .MacOs) { return false }
+    if value == 0 { return false }
+    let k = mac_text(key)
+    let answer = Mac.set_property(s, k, value)
+    Mac.release(k)
+    answer == 0
+}

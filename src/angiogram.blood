@@ -1,0 +1,16 @@
+/// Video for Blood: pictures from MPEG-2, H.264 and HEVC, whole pictures from interlaced ones, and H.264 and HEVC from pictures.
+///
+/// `open_decoder` and `open_encoder` are where to begin, `angiogram.deinterlace` is for interlaced pictures, and
+/// `angiogram.h264` is an H.264 decoder that needs nothing from macOS.
+namespace angiogram
+
+/// What went wrong. `code` is macOS's own number for it, or 0.
+@derive(Show)
+pub struct Error { pub what: str, pub code: i32 = 0 }
+
+/// A kind of video. `Mpeg2` can only be decoded.
+@derive(Copy, Eq, Show)
+pub enum Codec { Mpeg2, H264, Hevc }
+
+/// Ticks for each second in the times here, as in broadcast video.
+pub const TICKS: i64 = 90000

@@ -1,0 +1,252 @@
+/// Reads as much of the encoded data as macOS needs to be told. None of this calls macOS.
+namespace angiogram
+
+/// What one encoded picture holds.
+priv struct Piece {
+    /// The data as macOS wants it.
+    body: std.bytes.Bytes,
+    /// Decoding can start here.
+    key: bool = false,
+    /// It has a picture, and not only headers.
+    picture: bool = false,
+    /// The headers changed.
+    changed: bool = false,
+}
+
+/// The headers so far. For MPEG-2 that's the size and how it's scanned, and else the parameter sets as they came.
+priv struct Headers {
+    codec: Codec,
+    sets: Vec<Vec<u8>>,
+    width: u64 = 0,
+    height: u64 = 0,
+    /// MPEG-2 only: the shape of the whole picture, by its number there.
+    shape: u8 = 1,
+    /// MPEG-2 only: whole pictures all the way, whether this picture is one, and which half comes first.
+    whole: bool = true,
+    progressive: bool = true,
+    top_first: bool = true,
+    /// H.264 only: pictures can have two moments.
+    fields: bool = false,
+}
+
+/// Where the next mark (0, 0, 1) begins from `at` on, or the end.
+priv fn next_mark(d: [u8], at: u64) -> u64 {
+    let i = at
+    while i + 3 <= d.len() {
+        // The third byte says how far to go: most of the time by three.
+        if d[i + 2] > 1 { i += 3 } else if d[i + 2] == 1 && d[i] == 0 && d[i + 1] == 0 { return i } else { i += 1 }
+    }
+    d.len()
+}
+
+priv fn read_piece(mut h: Headers, d: [u8]) -> Piece {
+    match h.codec { .Mpeg2 => h.read_mpeg2(d), _ => h.read_units(d) }
+}
+
+priv fn Headers.read_mpeg2(mut h: Headers, d: [u8]) -> Piece {
+    let p = Piece { body: std.bytes.Bytes.new() }
+    let begin = next_mark(d, 0)
+    let at = begin
+    while at + 4 <= d.len() {
+        let kind = d[at + 3]
+        let end = next_mark(d, at + 3)
+        let s = d[at + 4..end]
+        if kind == 179 && s.len() >= 3 {
+            let w = s[0].to_u64() << 4 | (s[1] >> 4).to_u64()
+            let t = (s[1] & 15).to_u64() << 8 | s[2].to_u64()
+            if s.len() >= 4 { h.shape = s[3] >> 4 }
+            // The extension after it can add to these, but only for more than 4095.
+            if w != h.width || t != h.height { h.width = w; h.height = t; p.changed = true }
+        } else if kind == 181 && s.len() >= 2 && s[0] >> 4 == 1 {
+            h.whole = s[1] & 8 != 0
+        } else if kind == 181 && s.len() >= 5 && s[0] >> 4 == 8 {
+            h.top_first = s[3] & 128 != 0
+            h.progressive = s[4] & 128 != 0
+        } else if kind == 0 && s.len() >= 2 {
+            p.picture = true
+            if (s[1] >> 3) & 7 == 1 { p.key = true }
+        }
+        at = end
+    }
+    if begin < d.len() { p.body.push_bytes(d[begin..]) }
+    if h.width == 0 { p.key = false }
+    p
+}
+
+/// How wide and how high a dot is, next to each other. MPEG-2 only says it for the whole picture.
+priv fn dot_of_shape(shape: u8, width: u64, height: u64) -> (u64, u64) {
+    let (a, b): (u64, u64) = match shape { 2 => (4, 3), 3 => (16, 9), 4 => (221, 100), _ => return (1, 1) }
+    if width == 0 || height == 0 { return (1, 1) }
+    let w = a * height
+    let h = b * width
+    let x = w
+    let y = h
+    while y != 0 { let rest = x % y; x = y; y = rest }
+    (w / x, h / x)
+}
+
+/// H.264 and HEVC come in units with a mark before each. macOS wants their length there, and the parameter sets apart.
+priv fn Headers.read_units(mut h: Headers, d: [u8]) -> Piece {
+    let hevc = h.codec == .Hevc
+    let p = Piece { body: std.bytes.Bytes.with_capacity(d.len() + 64) }
+    let found: Vec<Vec<u8>> = []
+    let at = next_mark(d, 0)
+    while at + 3 < d.len() {
+        let end = next_mark(d, at + 3)
+        let last = end
+        // Zeros at the end aren't part of it.
+        while last > at + 3 && d[last - 1] == 0 { last -= 1 }
+        let u = d[at + 3..last]
+        at = end
+        if u.len() < 2 { continue }
+        let kind = if hevc { (u[0] >> 1) & 63 } else { u[0] & 31 }
+        if set_rank(h.codec, u[0]) < 9 { found.push(u.to_vec()); continue }
+        // What marks the start of a picture, the end of a stream, or fills space.
+        if hevc && kind >= 35 && kind <= 38 { continue }
+        if !hevc && kind >= 9 && kind <= 12 { continue }
+        if hevc { if kind < 32 { p.picture = true }; if kind >= 16 && kind <= 21 { p.key = true } }
+        else { if kind >= 1 && kind <= 5 { p.picture = true }; if kind == 5 { p.key = true } }
+        p.body.push_u32_be(u.len().to_u32())
+        p.body.push_bytes(u)
+    }
+    if found.len() > 0 { p.changed = h.replace(move found) }
+    // Broadcasts often have no keyframe of the strict kind, but they repeat the headers where one can join.
+    if p.picture && p.changed || p.picture && h.repeated(d) { p.key = true }
+    if h.sets.len() < (if hevc { 3 } else { 2 }) { p.key = false }
+    p
+}
+
+/// The order that macOS wants parameter sets in, or 9 for what isn't one.
+priv fn set_rank(codec: Codec, first: u8) -> u64 {
+    if codec == .Hevc { match (first >> 1) & 63 { 32 => 0, 33 => 1, 34 => 2, _ => 9 } }
+    else { match first & 31 { 7 => 0, 8 => 1, _ => 9 } }
+}
+
+/// Whether `d` has a sequence header (SPS).
+priv fn Headers.repeated(h: Headers, d: [u8]) -> bool {
+    let sps: u64 = if h.codec == .Hevc { 1 } else { 0 }
+    let at = next_mark(d, 0)
+    while at + 3 < d.len() {
+        if set_rank(h.codec, d[at + 3]) == sps { return true }
+        at = next_mark(d, at + 3)
+    }
+    false
+}
+
+/// Takes in parameter sets that came with a picture. The answer is whether that changed anything.
+priv fn Headers.replace(mut h: Headers, move found: Vec<Vec<u8>>) -> bool {
+    let sps: u64 = if h.codec == .Hevc { 1 } else { 0 }
+    let codec = h.codec
+    let next: Vec<Vec<u8>> = []
+    let fresh = false
+    for s in found { if set_rank(codec, s[0]) == sps { fresh = true } }
+    // With a new sequence header, old picture headers mean nothing any more, unless none came with it.
+    for s in h.sets {
+        let rank = set_rank(codec, s[0])
+        let replaced = false
+        for f in found {
+            let same_kind = set_rank(codec, f[0]) == rank
+            if same_kind && (rank <= sps || fresh || number_of_set(codec, f) == number_of_set(codec, s)) { replaced = true }
+        }
+        if !replaced { next.push(s.clone()) }
+    }
+    for f in move found {
+        let known = false
+        for s in next { if s == f { known = true } }
+        if !known { next.push(move f) }
+    }
+    next.sort_by() { (a: Vec<u8>, b: Vec<u8>) -> std.Ordering => {
+        let by_rank = set_rank(codec, a[0]).cmp(set_rank(codec, b[0]))
+        if by_rank == .Equal { std.bytes.cmp(a, b) } else { by_rank }
+    } }
+    if next == h.sets { return false }
+    h.fields = codec == .H264 && has_fields(next[0])
+    h.sets = move next
+    true
+}
+
+/// The number that a picture header (PPS) has, by which it's replaced.
+priv fn number_of_set(codec: Codec, s: [u8]) -> u64 {
+    let b = Bits.of(s, if codec == .Hevc { 2 } else { 1 })
+    read_number(mut b)
+}
+
+/// Reads bit by bit. After the end there are only zeros.
+priv struct Bits { d: Vec<u8>, at: u64 = 0 }
+
+/// The bits of `s` from byte `from` on, without the 3 that's put in after two zeros so that nothing looks like a mark.
+priv fn Bits.of(s: [u8], from: u64) -> Bits {
+    let d: Vec<u8> = []
+    let zeros: u64 = 0
+    for i in from..s.len() {
+        if zeros >= 2 && s[i] == 3 { zeros = 0; continue }
+        zeros = if s[i] == 0 { zeros + 1 } else { 0 }
+        d.push(s[i])
+    }
+    Bits { d: move d }
+}
+
+priv fn read_bits(mut b: Bits, n: u64) -> u64 {
+    let v: u64 = 0
+    for _ in 0..n {
+        let bit: u64 = if b.at / 8 < b.d.len() { ((b.d[b.at / 8] >> (7 - b.at % 8).to_u8()) & 1).to_u64() } else { 0 }
+        v = v << 1 | bit
+        b.at += 1
+    }
+    v
+}
+
+/// So many zeros, a one, and then as many bits as there were zeros.
+priv fn read_number(mut b: Bits) -> u64 {
+    let zeros: u64 = 0
+    while read_bits(mut b, 1) == 0 { zeros += 1; if zeros > 32 { return 0 } }
+    (1 << zeros) - 1 + read_bits(mut b, zeros)
+}
+
+/// Whether an H.264 sequence header allows for pictures with two moments. macOS doesn't say.
+priv fn has_fields(sps: [u8]) -> bool {
+    if sps.len() < 4 { return false }
+    let profile = sps[1]
+    let b = Bits.of(sps, 4)
+    let _ = read_number(mut b)
+    // These have more about colours, and may have tables.
+    let more = match profile { 66 => false, 77 => false, 88 => false, _ => true }
+    if more {
+        let colors = read_number(mut b)
+        if colors == 3 { let _ = read_bits(mut b, 1) }
+        let _ = read_number(mut b)
+        let _ = read_number(mut b)
+        let _ = read_bits(mut b, 1)
+        if read_bits(mut b, 1) == 1 {
+            let tables: u64 = if colors == 3 { 12 } else { 8 }
+            for i in 0..tables { if read_bits(mut b, 1) == 1 { b.skip_table(if i < 6 { 16 } else { 64 }) } }
+        }
+    }
+    let _ = read_number(mut b)
+    let order = read_number(mut b)
+    if order == 0 { let _ = read_number(mut b) }
+    if order == 1 {
+        let _ = read_bits(mut b, 1)
+        let _ = read_number(mut b)
+        let _ = read_number(mut b)
+        for _ in 0..read_number(mut b) % 256 { let _ = read_number(mut b) }
+    }
+    let _ = read_number(mut b)
+    let _ = read_bits(mut b, 1)
+    let _ = read_number(mut b)
+    let _ = read_number(mut b)
+    b.at < b.d.len() * 8 && read_bits(mut b, 1) == 0
+}
+
+priv fn Bits.skip_table(mut b: Bits, n: u64) {
+    let last: i64 = 8
+    let next: i64 = 8
+    for _ in 0..n {
+        if next != 0 {
+            // Odd ones go up, and even ones down.
+            let v = read_number(mut b).to_i64()
+            next = (last + (if v % 2 == 1 { (v + 1) / 2 } else { -(v / 2) }) + 256) % 256
+        }
+        if next != 0 { last = next }
+    }
+}

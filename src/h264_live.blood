@@ -1,0 +1,72 @@
+/// For live video: each picture as soon as it's made, in the order they're decoded.
+namespace angiogram.h264
+
+/// What's known of a picture besides its dots.
+@derive(Copy)
+pub struct Shown {
+    pub time: u64, pub w: u64, pub h: u64,
+    /// The shape of a dot.
+    pub wide: u32, pub high: u32,
+    /// Whether the even rows, with the topmost, come first, if it holds two moments.
+    pub top_first: bool,
+    /// How many of its blocks never came, and were filled in from another picture.
+    pub holes: u64,
+}
+
+/// A decoder that doesn't hold pictures back until it's their turn. Whoever uses it puts them in order.
+pub fn live_decoder() -> Decoder {
+    let d = decoder()
+    d.at_once = true
+    d
+}
+
+/// Takes in a sequence or picture header, without the mark before it.
+pub fn Decoder.header(mut d: Decoder, s: [u8]) { if !s.is_empty() { let _ = take_part(mut d, s, 0) } }
+
+/// Whether the headers so far are of a kind that this can decode, with the brightness from 16 to 235.
+pub fn Decoder.can_do(d: Decoder) -> bool {
+    let film = false
+    for f in d.films { if f.ok { film = true; if f.full { return false } } }
+    if !film { return false }
+    for s in d.styles { if s.ok && d.films[s.film].ok { return true } }
+    false
+}
+
+/// Whether only one of a picture's two fields is there yet.
+pub fn Decoder.is_half(d: Decoder) -> bool { d.job.now.fields == 1 || d.job.now.fields == 2 }
+
+/// The next picture that's made, put into `out` as `Nv12`: all brightness, and then both parts of the colours next to each other.
+pub fn Decoder.picture_nv12(mut d: Decoder, mut out: std.bytes.Bytes) -> Option<Shown> {
+    if d.ready.is_empty() { return .None }
+    let id = d.ready.remove(0) ?? 0
+    for f in mut d.frames {
+        if f.id != id { continue }
+        f.leaves = false
+        let x = f.cut[0]
+        let y = f.cut[2]
+        let w = f.across * 16 - x - f.cut[1]
+        let h = f.down * 16 - y - f.cut[3]
+        let half = (w + 1) / 2
+        let low = (h + 1) / 2
+        out.clear()
+        out.reserve(w * h + half * 2 * low)
+        for r in 0..h { let o = (y + r) * f.across * 16 + x; out.push_bytes(f.y[o..o + w]) }
+        let line: Vec<u8> = Vec.filled(half * 2 + 32, 0)
+        for r in 0..low {
+            let o = (y / 2 + r) * f.across * 8 + x / 2
+            let i: u64 = 0
+            // There's room after the last dot, so whole vectors can be read there.
+            while i < half {
+                let a = std.simd.u8x16.load_slice(f.u, o + i)
+                let b = std.simd.u8x16.load_slice(f.v, o + i)
+                std.simd.u8x16.store_slice(angiogram.dots.zip_low(a, b), mut line, i * 2)
+                std.simd.u8x16.store_slice(angiogram.dots.zip_high(a, b), mut line, i * 2 + 16)
+                i += 16
+            }
+            out.push_bytes(line[..half * 2])
+        }
+        let film = d.films[d.film]
+        return .Some(Shown { time: f.time, w, h, wide: film.wide, high: film.high, top_first: f.order[0] <= f.order[1], holes: f.holes })
+    }
+    .None
+}

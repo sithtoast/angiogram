@@ -1,0 +1,272 @@
+/// Decodes small samples with macOS. These need a Mac.
+namespace angiogram
+
+priv fn data_of(s: Sample) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    let _ = b.push_hex_decoded(s.hex) ?? 0
+    b
+}
+
+/// Pushes them all, and takes each picture as soon as it's there.
+priv fn push_all(mut d: Decoder, samples: Vec<Sample>, later: i64, mut out: Vec<Picture>) needs { Mac } fails { Error } {
+    for s in samples {
+        d.push(data_of(s), s.at + later, s.decode_at + later)?
+        while d.take()? is .Some(p) { out.push(p) }
+    }
+}
+
+priv fn decode_all(codec: Codec, samples: Vec<Sample>) -> Vec<Picture> needs { Mac } fails { Error } {
+    let d = open_decoder(codec)?
+    defer d.close()
+    let out: Vec<Picture> = []
+    push_all(mut d, samples, 0, mut out)?
+    d.finish()
+    while d.take()? is .Some(p) { out.push(p) }
+    if d.damaged() != 0 || d.skipped() != 0 { fail Error { what: "${d.damaged()} damaged, ${d.skipped()} skipped" } }
+    out
+}
+
+priv fn near(a: u8, b: u64) -> bool { a.to_u64() + 3 >= b && a.to_u64() <= b + 3 }
+
+/// Picture `n` has the brightness that it was made with, and the colours too, from the first dot to the last.
+priv fn is_number(p: Picture, n: u64) -> bool {
+    let dots = p.width * p.height
+    if p.pixels.len() != dots * 3 / 2 { return false }
+    for i in 0..dots { if !near(p.pixels.byte(i), 40 + n * 20) { return false } }
+    for i in dots..dots * 3 / 2 { if !near(p.pixels.byte(i), if i % 2 == 0 { 100 } else { 160 }) { return false } }
+    true
+}
+
+priv fn check_all(codec: Codec, samples: Vec<Sample>, w: u64, h: u64) needs { Mac } fails { Error } {
+    let all = decode_all(codec, samples)?
+    assert all.len() == samples.len()
+    for i in 0..all.len() {
+        assert all[i].at == i.to_i64() * 3000
+        assert all[i].width == w
+        assert all[i].height == h
+        assert is_number(all[i], i)
+    }
+}
+
+test "MPEG-2 comes out in the order it's shown" { provide { Mac } { check_all(.Mpeg2, mpeg2_samples(), 96, 64)? } }
+test "H.264 comes out in the order it's shown" { provide { Mac } { check_all(.H264, h264_samples(), 192, 128)? } }
+test "HEVC comes out in the order it's shown" { provide { Mac } { check_all(.Hevc, hevc_samples(), 320, 192)? } }
+
+test "interlaced H.264 is known as such" {
+    provide { Mac } {
+        for p in decode_all(.H264, fields_samples())? { assert p.interlaced }
+        for p in decode_all(.H264, h264_samples())? { assert !p.interlaced }
+        for p in decode_all(.Mpeg2, mpeg2_samples())? { assert !p.interlaced }
+    }
+}
+
+test "without reordering, a picture is there right after its push" {
+    provide { Mac } {
+        let d = open_decoder(.H264)?
+        defer d.close()
+        for s in fields_samples() {
+            d.push(data_of(s), s.at, s.at)?
+            let got = d.take()?
+            assert got is .Some(_)
+        }
+    }
+}
+
+test "someone who joins midway begins at the next keyframe" {
+    provide { Mac } {
+        for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc] {
+            let samples = match codec { .Mpeg2 => mpeg2_samples(), .H264 => h264_samples(), .Hevc => hevc_samples() }
+            let count = samples.len()
+            let d = open_decoder(codec)?
+            defer d.close()
+            let out: Vec<Picture> = []
+            for i in 2..count {
+                d.push(data_of(samples[i]), samples[i].at, samples[i].decode_at)?
+                while d.take()? is .Some(p) { out.push(p) }
+            }
+            d.finish()
+            while d.take()? is .Some(p) { out.push(p) }
+            assert out.len() > 0
+            assert d.skipped() > 0
+            assert out.len() + d.skipped() == count - 2
+            for p in out { assert is_number(p, (p.at / 3000).to_u64()) }
+        }
+    }
+}
+
+test "the size can change on the way" {
+    provide { Mac } {
+        let d = open_decoder(.H264)?
+        defer d.close()
+        let out: Vec<Picture> = []
+        push_all(mut d, h264_samples(), 0, mut out)?
+        push_all(mut d, fields_samples(), 90000, mut out)?
+        push_all(mut d, h264_samples(), 180000, mut out)?
+        d.finish()
+        while d.take()? is .Some(p) { out.push(p) }
+        assert out.len() == 19
+        assert out[7].width == 192
+        assert out[8].width == 320
+        assert out[10].width == 320
+        assert out[11].width == 192
+        assert is_number(out[18], 7)
+        for i in 1..19 { assert out[i].at > out[i - 1].at }
+    }
+}
+
+test "damaged data doesn't end it" {
+    provide { Mac } {
+        for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc] {
+            let samples = match codec { .Mpeg2 => mpeg2_samples(), .H264 => h264_samples(), .Hevc => hevc_samples() }
+            let d = open_decoder(codec)?
+            defer d.close()
+            let r: u64 = 12345
+            for round in 0i64..40 {
+                for s in samples {
+                    let data = data_of(s).view_range(0, data_of(s).len()).to_vec()
+                    // Break some bytes, cut the end off, or leave it all out.
+                    for _ in 0..round % 5 {
+                        r = (r * 1103515245 + 12345) % 2147483648
+                        let i = r / 256 % data.len()
+                        data[i] = (r / 65536 % 256).to_u8()
+                    }
+                    if round % 7 == 3 { data.truncate(r % data.len()) }
+                    d.push(data, s.at + round * 90000, s.decode_at + round * 90000)?
+                    while d.take()? is .Some(_) {}
+                }
+            }
+            d.finish()
+            while d.take()? is .Some(_) {}
+            // After all that, good data has to come out right again.
+            let out: Vec<Picture> = []
+            d.restart()
+            push_all(mut d, samples, 9000000, mut out)?
+            d.finish()
+            while d.take()? is .Some(p) { out.push(p) }
+            assert out.len() == samples.len()
+            for i in 0..out.len() { assert is_number(out[i], i) }
+        }
+    }
+}
+
+test "what isn't taken is refused after a while, and released at the end" {
+    provide { Mac } {
+        let d = open_decoder(.H264)?
+        defer d.close()
+        let refused = false
+        for n in 0i64..70 {
+            let s = fields_samples()
+            try { d.push(data_of(s[0]), n * 3000, n * 3000)? } catch { Error { .. } => refused = true }
+        }
+        assert refused
+    }
+}
+
+test "it gets over damage at the next keyframe, with and without the chip" {
+    provide { Mac } {
+        for chip in [true, false] {
+            for samples in [h264_samples(), fields_samples()] {
+                let d = open_decoder(.H264, chip)?
+                defer d.close()
+                let out: Vec<Picture> = []
+                push_all(mut d, samples, 0, mut out)?
+                // Good headers, and then a picture that's broken all through.
+                let bad = data_of(samples[0]).view_range(0, data_of(samples[0]).len()).to_vec()
+                for i in bad.len() * 2 / 3..bad.len() { bad[i] = 85 }
+                for n in 0i64..5 { d.push(bad, 90000 + n * 3000, 90000 + n * 3000)?; while d.take()? is .Some(_) {} }
+                let after: Vec<Picture> = []
+                push_all(mut d, samples, 180000, mut after)?
+                d.finish()
+                while d.take()? is .Some(p) { after.push(p) }
+                assert after.len() == samples.len()
+                for i in 0..after.len() { assert is_number(after[i], i) }
+            }
+        }
+    }
+}
+
+test "a source that begins again goes on, and nothing is lost or mixed up" {
+    provide { Mac } {
+        let samples = h264_samples()
+        let d = open_decoder(.H264)?
+        defer d.close()
+        let out: Vec<Picture> = []
+        push_all(mut d, samples, 9000000, mut out)?
+        push_all(mut d, samples, 0, mut out)?
+        // After `finish`, it goes on by itself too.
+        d.finish()
+        push_all(mut d, samples, 0, mut out)?
+        d.finish()
+        while d.take()? is .Some(p) { out.push(p) }
+        assert d.skipped() == 0
+        assert out.len() == samples.len() * 3
+        for i in 0..out.len() { assert is_number(out[i], i % samples.len()) }
+    }
+}
+
+test "the shape of a dot is known" {
+    provide { Mac } {
+        let d = open_decoder(.Mpeg2)?
+        defer d.close()
+        let data = data_of(mpeg2_samples()[0]).view_range(0, data_of(mpeg2_samples()[0]).len()).to_vec()
+        // Byte 7 says what shape the whole picture has, and this one is 96 by 64.
+        data[7] = data[7] & 15 | 48
+        d.push(data, 0, 0)?
+        d.finish()
+        let .Some(p) = d.take()? else { assert false; return }
+        assert p.dot_w == 32
+        assert p.dot_h == 27
+    }
+    assert dot_of_shape(2, 720, 576) == (16, 15)
+    assert dot_of_shape(3, 1920, 1080) == (1, 1)
+    assert dot_of_shape(3, 1440, 1080) == (4, 3)
+    assert dot_of_shape(1, 720, 576) == (1, 1)
+}
+
+test "nothing at all is fine too" {
+    provide { Mac } {
+        let d = open_decoder(.Hevc)?
+        defer d.close()
+        d.push([], 0, 0)?
+        d.push([0, 0, 1], 0, 0)?
+        d.push([0, 0, 1, 64], 0, 0)?
+        d.finish()
+        let got = d.take()?
+        assert got is .None
+        assert !d.uses_chip()
+    }
+}
+
+test "marks are found wherever they are" {
+    assert next_mark([0, 0, 1], 0) == 0
+    assert next_mark([5, 0, 0, 0, 1, 7], 0) == 2
+    assert next_mark([5, 6, 0, 0, 1], 0) == 2
+    assert next_mark([0, 0, 2, 0, 1, 0, 0], 0) == 7
+    assert next_mark([0, 0, 1, 0, 0, 1], 1) == 3
+}
+
+test "without the chip, H.264 is decoded here, and gives the same pictures" {
+    provide { Mac } {
+        for fields in [false, true] {
+            let samples = if fields { fields_samples() } else { h264_samples() }
+            let count = samples.len()
+            let d = open_decoder(.H264, false)?
+            defer d.close()
+            let out: Vec<Picture> = []
+            push_all(mut d, samples, -9000, mut out)?
+            assert d.own.len() == 1
+            assert !d.uses_chip()
+            d.finish()
+            while d.take()? is .Some(p) { out.push(p) }
+            assert out.len() == count
+            assert d.damaged() == 0
+            for i in 0..count {
+                assert out[i].at == i.to_i64() * 3000 - 9000
+                assert out[i].interlaced == fields
+                // The interlaced sample has the odd rows first, as FFmpeg says too.
+                assert out[i].top_first == !fields
+                assert is_number(out[i], i)
+            }
+        }
+    }
+}

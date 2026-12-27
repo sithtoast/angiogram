@@ -1,0 +1,70 @@
+/// Makes whole pictures out of interlaced ones, which hold two moments: one in the even rows and
+/// one in the odd rows. Each moment becomes a picture of its own, so motion stays as smooth as it was.
+///
+/// The rows that a moment lacks come from the moments right before and after it where nothing moves,
+/// and from the rows above and below where something does.
+namespace angiogram.deinterlace
+
+/// `a` and `b`'s middle, rounded down.
+@inline(always)
+fn middle(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { (a & b) + ((a ^ b) >> std.simd.u8x16.splat(1)) }
+
+/// How far `a` and `b` are apart.
+@inline(always)
+fn apart(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { std.simd.u8x16.sat_sub(a, b) | std.simd.u8x16.sat_sub(b, a) }
+
+/// Makes one part of a picture whole: the brightness, or the colours. `odd` says which rows are this
+/// moment's own, and `first` whether it's the first moment of `now`. Rows are `w` bytes, at least 16.
+pub fn part(before: [u8], now: [u8], after: [u8], w: u64, odd: bool, first: bool, mut out: [u8]) {
+    let h = now.len() / w
+    if h < 2 || w < 16 { return }
+    let own: u64 = if odd { 1 } else { 0 }
+    for y in 0..h {
+        let row = y * w
+        if y % 2 == own { keep(now, w, row, mut out); continue }
+        let up = if y == 0 { row + w } else { row - w }
+        let down = if y + 1 == h { row - w } else { row + w }
+        // The two moments around this one that do have this row.
+        if first { fill(before, now, before, now, after, w, row, up, down, mut out) } else { fill(now, after, before, now, after, w, row, up, down, mut out) }
+    }
+}
+
+/// One row as it is.
+fn keep(now: [u8], w: u64, row: u64, mut out: [u8]) {
+    let x: u64 = 0
+    while x < w {
+        // The last step goes back a bit, so that it ends with the row.
+        if x + 16 > w { x = w - 16 }
+        std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(now, row + x), mut out, row + x)
+        x += 16
+    }
+}
+
+/// One row. `a` and `b` have it, before and after this moment.
+fn fill(a: [u8], b: [u8], before: [u8], now: [u8], after: [u8], w: u64, row: u64, up: u64, down: u64, mut out: [u8]) {
+    let one = std.simd.u8x16.splat(1)
+    let x: u64 = 0
+    while x < w {
+        if x + 16 > w { x = w - 16 }
+        let c = std.simd.u8x16.load_slice(now, up + x)
+        let e = std.simd.u8x16.load_slice(now, down + x)
+        let p = std.simd.u8x16.load_slice(a, row + x)
+        let n = std.simd.u8x16.load_slice(b, row + x)
+        let still = middle(p, n)
+        let moved = middle(apart(std.simd.u8x16.load_slice(before, up + x), c), apart(std.simd.u8x16.load_slice(before, down + x), e))
+        let moves = middle(apart(std.simd.u8x16.load_slice(after, up + x), c), apart(std.simd.u8x16.load_slice(after, down + x), e))
+        let most = std.simd.u8x16.max(apart(p, n) >> one, std.simd.u8x16.max(moved, moves))
+        // From above and below, but no further from the still picture than things moved.
+        let v = std.simd.u8x16.min(std.simd.u8x16.max(middle(c, e), std.simd.u8x16.sat_sub(still, most)), std.simd.u8x16.sat_add(still, most))
+        std.simd.u8x16.store_slice(v, mut out, row + x)
+        x += 16
+    }
+}
+
+/// Makes a whole `Nv12` picture of one moment of `now`, which has `w` by `h` dots.
+pub fn picture(before: [u8], now: [u8], after: [u8], w: u64, h: u64, top_first: bool, first: bool, mut out: [u8]) {
+    let odd = top_first != first
+    let n = w * h
+    part(before[..n], now[..n], after[..n], w, odd, first, mut out[..n])
+    part(before[n..], now[n..], after[n..], w, odd, first, mut out[n..])
+}
