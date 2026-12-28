@@ -4,9 +4,14 @@ namespace angiogram
 /// How many pictures can wait to be taken.
 pub const MOST_PICTURES: u64 = 64
 
+/// What the numbers for brightness mean: a common screen's, or one of the two kinds of HDR.
+@derive(Copy, Eq, Show)
+pub enum Light { Plain, Pq, Hlg }
+
 /// One decoded picture.
 pub struct Picture {
     /// `Nv12`, without gaps: all brightness, and then both colour parts next to each other, at half the width and height.
+    /// If it's `deep`, each number has two bytes, the lower one first, and its 10 bits are the upper ones ("P010").
     pub pixels: std.bytes.Bytes,
     pub width: u64,
     pub height: u64,
@@ -19,6 +24,26 @@ pub struct Picture {
     /// How wide and how high a dot is, next to each other: 1 and 1 for a square. Older channels often have others.
     pub dot_w: u64,
     pub dot_h: u64,
+    /// Whether the numbers have 10 bits, as asked for with `open_decoder`.
+    pub deep: bool = false,
+    /// What a film or broadcast in HEVC says about itself.
+    pub light: Light = .Plain,
+}
+
+/// A decoded picture where macOS has it, such as in the video chip's memory. Nothing was copied. Release it with `close`, soon: the chip only has so many.
+pub linear struct RawPicture {
+    /// A `CVPixelBuffer`, for macOS's own calls. It's there until `close`; whoever needs it longer has to retain it.
+    pub buffer: u64,
+    pub width: u64,
+    pub height: u64,
+    pub at: i64,
+    pub deep: bool,
+    pub light: Light,
+}
+
+pub fn RawPicture.close(move p: RawPicture) needs { Mac } {
+    let RawPicture { buffer, .. } = move p
+    drop_it(buffer)
 }
 
 /// A decoded picture. macOS still has it as `raw`, or it's in `made`.
@@ -35,6 +60,9 @@ pub linear struct Decoder {
     priv chip: bool,
     /// The shape of a dot, for H.264 and HEVC.
     priv dot: (u64, u64),
+    /// Whether pictures have 10 bits, and what their brightness means, for HEVC.
+    priv deep: bool,
+    priv light: Light,
     /// What's decoded and not taken, by when it's shown.
     priv held: Vec<Held>,
     /// Pictures have to be left out until one that others don't need to be known for.
@@ -64,7 +92,10 @@ pub linear struct Decoder {
 /// With `chip: false`, the processor does all of it. That takes more power but hides most damage, where the chip leaves out all pictures up to the next keyframe.
 ///
 /// H.264 is then decoded here, without macOS. So is interlaced H.264 in any case, which the chip can't do, and all MPEG-4 and VC-1.
-pub fn open_decoder(codec: Codec, chip: bool = true) -> Decoder needs { Mac } fails { Error } {
+///
+/// With `deep`, pictures come with 10 bits, also from video with 8. That's for HEVC only.
+pub fn open_decoder(codec: Codec, chip: bool = true, deep: bool = false) -> Decoder needs { Mac } fails { Error } {
+    if deep && codec != .Hevc { fail Error { what: "only HEVC can be decoded to 10 bits" } }
     let queue: u64 = 0
     if std.os.target() is .MacOs {
         let made = Mac.queue(0, 16, mut queue)
@@ -72,6 +103,7 @@ pub fn open_decoder(codec: Codec, chip: bool = true) -> Decoder needs { Mac } fa
     } else if codec != .H264 && codec != .Mpeg4 && codec != .Vc1 { fail Error { what: "without macOS, only H.264, MPEG-4 and VC-1 can be decoded so far" } }
     Decoder {
         session: 0, format: 0, queue, headers: Headers { codec, sets: [] }, chip, dot: (1, 1), held: [],
+        deep, light: .Plain,
         waiting: true, floor: std.i64.MIN, safe: std.i64.MIN, turn: 0, skipped: 0, damaged: 0, broken: false, worked: false, own: [], mpeg4: if codec == .Mpeg4 { [angiogram.mpeg4.decoder()] } else { [] },
         vc1: if codec == .Vc1 { [angiogram.vc1.decoder()] } else { [] }, given: (0, std.i64.MIN),
     }
@@ -276,6 +308,7 @@ priv fn Decoder.new_format(mut d: Decoder) needs { Mac } fails { Error } {
     drop_it(d.format)
     d.format = next
     d.dot = dot_of(next)
+    if d.headers.codec == .Hevc { d.light = light_of(next) }
     if d.session != 0 && Mac.accepts(d.session, next) != 0 { return }
     d.end_session()
     d.start_session()?
@@ -283,7 +316,7 @@ priv fn Decoder.new_format(mut d: Decoder) needs { Mac } fails { Error } {
 
 priv fn Decoder.start_session(mut d: Decoder) needs { Mac } fails { Error } {
     if !(std.os.target() is .MacOs) { return }
-    let wish = picture_wish()
+    let wish = picture_wish(d.deep)
     let session: u64 = 0
     let how: u64 = if d.chip { 0 } else { processor_wish() }
     let made = Mac.new_decoder(0, d.format, how, wish, Caller { f: Mac.got_picture_address(), about: d.queue }, mut session)
@@ -319,9 +352,19 @@ pub fn Decoder.take(mut d: Decoder) -> Option<Picture> needs { Mac } fails { Err
     let first = d.held.remove(0) ?? return .None
     d.given = (first.turn, first.at)
     if first.made is .Some(_) { return std.mem.take(mut first.made) }
-    let read = try copy_out(first)
+    let read = try copy_out(first, d.deep, d.light)
     drop_it(first.raw)
     .Some(read?)
+}
+
+/// Like `take`, but gives the picture where macOS has it, without copying. It fails for pictures that were made here and not by macOS, and those are still there to `take`.
+pub fn Decoder.take_raw(mut d: Decoder) -> Option<RawPicture> needs { Mac } fails { Error } {
+    if !(std.os.target() is .MacOs) { fail Error { what: "this needs macOS" } }
+    if d.held.len() == 0 || (d.held[0].turn == d.turn && d.held[0].at > d.safe) { return .None }
+    if d.held[0].raw == 0 { fail Error { what: "macOS didn't decode this picture, so it has to be copied" } }
+    let first = d.held.remove(0) ?? return .None
+    d.given = (first.turn, first.at)
+    .Some(RawPicture { buffer: first.raw, width: Mac.width(first.raw), height: Mac.height(first.raw), at: first.at, deep: d.deep, light: d.light })
 }
 
 /// No more will be pushed, or what comes next has other times. All that's left can be taken after it, and the next `push` has to be a keyframe.
@@ -367,7 +410,7 @@ pub fn Decoder.close(move d: Decoder) needs { Mac } {
 }
 
 /// Copies a picture from macOS's memory, which has gaps after each row.
-priv fn copy_out(h: Held) -> Picture needs { Mac } fails { Error } {
+priv fn copy_out(h: Held, deep: bool, light: Light) -> Picture needs { Mac } fails { Error } {
     if !(std.os.target() is .MacOs) { fail Error { what: "this needs macOS" } }
     let width = Mac.width(h.raw)
     let height = Mac.height(h.raw)
@@ -377,11 +420,13 @@ priv fn copy_out(h: Held) -> Picture needs { Mac } fails { Error } {
     // Both colour parts of a dot take as much as two dots of brightness, so an odd width goes up.
     let wide = (width + 1) / 2 * 2
     let low = (height + 1) / 2
-    let pixels = std.bytes.Bytes.zeroed(width * height + wide * low)
-    rows_out(Mac.plane(h.raw, 0), Mac.row(h.raw, 0), mut pixels.slice_mut(0, width * height), width)
-    rows_out(Mac.plane(h.raw, 1), Mac.row(h.raw, 1), mut pixels.slice_mut(width * height, width * height + wide * low), wide)
+    let size: u64 = if deep { 2 } else { 1 }
+    let bright = width * height * size
+    let pixels = std.bytes.Bytes.zeroed(bright + wide * low * size)
+    rows_out(Mac.plane(h.raw, 0), Mac.row(h.raw, 0), mut pixels.slice_mut(0, bright), width * size)
+    rows_out(Mac.plane(h.raw, 1), Mac.row(h.raw, 1), mut pixels.slice_mut(bright, bright + wide * low * size), wide * size)
     let _ = Mac.unlock(h.raw, 1)
-    Picture { pixels: move pixels, width, height, at: h.at, interlaced: h.interlaced, top_first: h.top_first, dot_w: h.dot_w, dot_h: h.dot_h }
+    Picture { pixels: move pixels, width, height, at: h.at, interlaced: h.interlaced, top_first: h.top_first, dot_w: h.dot_w, dot_h: h.dot_h, deep, light }
 }
 
 priv fn rows_out(from: u64, far: u64, mut to: [u8], w: u64) needs { Mac } {

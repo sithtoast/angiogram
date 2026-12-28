@@ -77,6 +77,8 @@ pub shareable extern service Mac {
     @target(os: "macos")
     priv fn about(format: u64, key: u64) -> u64 = "CMFormatDescriptionGetExtension"
     @target(os: "macos")
+    priv fn same(a: u64, b: u64) -> u8 = "CFEqual"
+    @target(os: "macos")
     priv fn number_value(n: u64, kind: i64, mut v: i64) -> u8 = "CFNumberGetValue"
     @target(os: "macos")
     priv fn retain(o: u64) -> u64 = "CFRetain"
@@ -136,13 +138,23 @@ priv fn mac_text(s: std.ffi.CStr) -> u64 needs { Mac } {
     Mac.text(0, s, 134217984)
 }
 
-/// Asks for pictures as `Nv12` with the brightness from 16 to 235, whatever the decoder makes by itself. It has to be released.
-priv fn picture_wish() -> u64 needs { Mac } {
+/// Asks for pictures as `Nv12` with the brightness from 16 to 235, whatever the decoder makes by itself, or the same with 10 bits. It has to be released.
+priv fn picture_wish(deep: bool) -> u64 needs { Mac } {
     if !(std.os.target() is .MacOs) { return 0 }
-    let t = Mac.table(0, 1, Mac.find(-2, c"kCFTypeDictionaryKeyCallBacks"), Mac.find(-2, c"kCFTypeDictionaryValueCallBacks"))
+    let (keys, values) = (Mac.find(-2, c"kCFTypeDictionaryKeyCallBacks"), Mac.find(-2, c"kCFTypeDictionaryValueCallBacks"))
+    let t = Mac.table(0, 3, keys, values)
+    // So that Metal can show what `take_raw` gives.
+    let metal = mac_text(c"MetalCompatibility")
+    Mac.table_set(t, metal, mac_truth(true))
+    Mac.release(metal)
+    let shared = mac_text(c"IOSurfaceProperties")
+    let usual = Mac.table(0, 0, keys, values)
+    Mac.table_set(t, shared, usual)
+    Mac.release(shared)
+    Mac.release(usual)
     let key = mac_text(c"PixelFormatType")
-    // '420v'. 4 is a signed number of 64 bits.
-    let kind: i64 = 875704438
+    // 'x420' or '420v'. 4 is a signed number of 64 bits.
+    let kind: i64 = if deep { 2016686640 } else { 875704438 }
     let value = Mac.number(0, 4, mut kind)
     Mac.table_set(t, key, value)
     Mac.release(key)
@@ -190,6 +202,21 @@ priv fn dot_of(format: u64) -> (u64, u64) needs { Mac } {
     }
     if w <= 0 || h <= 0 { return (1, 1) }
     (w.to_u64(), h.to_u64())
+}
+
+/// Whether video of this format is HDR, and which kind.
+priv fn light_of(format: u64) -> Light needs { Mac } {
+    if !(std.os.target() is .MacOs) { return .Plain }
+    let key = mac_text(c"CVImageBufferTransferFunction")
+    let said = Mac.about(format, key)
+    Mac.release(key)
+    if said == 0 { return .Plain }
+    let pq = mac_text(c"SMPTE_ST_2084_PQ")
+    let hlg = mac_text(c"ITU_R_2100_HLG")
+    let light: Light = if Mac.same(said, pq) != 0 { .Pq } else if Mac.same(said, hlg) != 0 { .Hlg } else { .Plain }
+    Mac.release(pq)
+    Mac.release(hlg)
+    light
 }
 
 /// Releases `o` if there is one.

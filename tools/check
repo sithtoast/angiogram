@@ -19,16 +19,16 @@ try "decode builds" blood build angiogram.examples.decode.main -o "$work/decode"
 try "encode builds" blood build angiogram.examples.encode.main -o "$work/encode"
 try "it compiles for Linux" blood build angiogram.examples.decode.main --target linux-x64 --emit ir -o "$work/linux"
 
-# decoded NAME SOURCE HOW ENCODER_ARGUMENTS...: makes a sample, and decodes it. HOW can be "nochip".
+# decoded NAME SOURCE HOW ENCODER_ARGUMENTS...: makes a sample, and decodes it. HOW can be "nochip", or "deep" for 10 bits.
 decoded() {
-    name=$1; source=$2; how=$3; shift 3
-    ffmpeg -v error -y -f lavfi -i "$source" -frames:v 60 -pix_fmt yuv420p "$@" "$work/$name.ts" && "$work/decode" $how <"$work/$name.ts" >"$work/$name.y4m"
+    name=$1; source=$2; how=$3; shift 3; dots=yuv420p; [ "$how" = deep ] && dots=yuv420p10le
+    ffmpeg -v error -y -f lavfi -i "$source" -frames:v 60 -pix_fmt $dots "$@" "$work/$name.ts" && "$work/decode" $how <"$work/$name.ts" >"$work/$name.y4m"
 }
 # same ...: the pictures have to be the very same as FFmpeg's.
 same() {
     decoded "$@" || return 1; name=$1
     ffmpeg -v error -i "$work/$name.y4m" -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/$name.ours"
-    ffmpeg -v error -i "$work/$name.ts" -pix_fmt yuv420p -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/$name.theirs"
+    ffmpeg -v error -i "$work/$name.ts" -pix_fmt $dots -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/$name.theirs"
     : >"$work/$name.y4m"
     [ "$(wc -l <"$work/$name.ours")" -eq 60 ] && diff "$work/$name.ours" "$work/$name.theirs"
 }
@@ -79,6 +79,7 @@ if command -v ffmpeg >/dev/null; then
     try "H.264 is the same as FFmpeg's" same h264 "$whole" "" -c:v libx264 -bf 3 &
     try "H.264 without the chip too" same own "$whole" nochip -c:v libx264 -bf 3 &
     try "HEVC is the same as FFmpeg's" same hevc "$whole" "" -c:v libx265 -x265-params log-level=error &
+    try "HEVC with 10 bits too" same deep "$whole" deep -c:v libx265 -x265-params log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc &
     try "MPEG-2 is close to FFmpeg's" close 35 mpeg2 "$whole" "" -c:v mpeg2video -bf 2 -b:v 12M &
     wait
     try "interlaced H.264 is the same" same fields "$halves" "" -c:v libx264 -flags +ilme+ildct &

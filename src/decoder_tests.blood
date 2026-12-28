@@ -53,6 +53,71 @@ test "H.264 comes out in the order it's shown" { provide { Mac } { check_all(.H2
 test "MPEG-4 comes out in the order it's shown" { provide { Mac } { check_all(.Mpeg4, mpeg4_samples(), 96, 64)? } }
 test "HEVC comes out in the order it's shown" { provide { Mac } { check_all(.Hevc, hevc_samples(), 320, 192)? } }
 
+/// The 10 bits of number `i`.
+priv fn ten(p: Picture, i: u64) -> u64 { p.pixels.byte(i * 2).to_u64() >> 6 | p.pixels.byte(i * 2 + 1).to_u64() << 2 }
+
+test "HEVC with 10 bits keeps them all, and is known as HDR" {
+    provide { Mac } {
+        let d = open_decoder(.Hevc, true, true)?
+        defer d.close()
+        let all: Vec<Picture> = []
+        push_all(mut d, deep_samples(), 0, mut all)?
+        assert all.len() == 4 && d.damaged() == 0
+        for n in 0..4u64 {
+            let p = all[n]
+            assert p.deep && p.light == .Pq
+            let dots = p.width * p.height
+            assert p.pixels.len() == dots * 3
+            for i in 0..dots { assert ten(p, i) == 201 + n * 150 }
+            for i in dots..dots * 3 / 2 { assert ten(p, i) == (if i % 2 == 0 { 402 } else { 643 }) }
+        }
+    }
+}
+
+test "HEVC with 10 bits comes out with 8 unless asked, and 8 as 10" {
+    provide { Mac } {
+        let plain = decode_all(.Hevc, deep_samples())?
+        assert plain.len() == 4 && !plain[0].deep && plain[0].light == .Pq
+        assert plain[0].pixels.len() == plain[0].width * plain[0].height * 3 / 2
+        assert near(plain[3].pixels.byte(0), 651 / 4)
+        let d = open_decoder(.Hevc, true, true)?
+        defer d.close()
+        let all: Vec<Picture> = []
+        push_all(mut d, hevc_samples(), 0, mut all)?
+        assert all.len() > 0 && all[0].light == .Plain && near((ten(all[0], 0) / 4).to_u8(), 40)
+    }
+}
+
+test "only HEVC can have 10 bits" {
+    provide { Mac } {
+        let refused = try { let d = open_decoder(.H264, true, true)?; d.close(); false } catch { Error { .. } => true }
+        assert refused
+    }
+}
+
+test "pictures can stay where macOS has them" {
+    provide { Mac } {
+        let d = open_decoder(.Hevc, true, true)?
+        defer d.close()
+        let count: i64 = 0
+        for s in deep_samples() {
+            d.push(data_of(s), s.at, s.decode_at)?
+            while d.take_raw()? is .Some(p) {
+                assert p.buffer != 0 && p.width == 320 && p.height == 192 && p.deep && p.light == .Pq && p.at == count * 3000
+                count += 1
+                p.close()
+            }
+        }
+        assert count == 4
+        // One that's made here has no such place, and isn't lost.
+        let own = open_decoder(.H264, false)?
+        defer own.close()
+        for s in h264_samples() { own.push(data_of(s), s.at, s.decode_at)? }
+        let refused = try { if own.take_raw()? is .Some(p) { p.close() }; false } catch { Error { .. } => true }
+        assert refused && own.take()? is .Some(_)
+    }
+}
+
 /// One number for all dots of all pictures.
 @overflow(wrap)
 priv fn sum_of(all: Vec<Picture>) -> u64 {
