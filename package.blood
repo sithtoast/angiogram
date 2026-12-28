@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "CFBooleanGetValue", "CFDataCreate", "CFDataGetBytePtr", "CFDictionaryCreateMutable", "CFDictionaryGetValue",
-            "CFDictionarySetValue", "CFNumberCreate", "CFNumberGetValue", "CFRelease", "CFRetain", "CFStringCreateWithCString",
+            "CFDictionarySetValue", "CFEqual", "CFNumberCreate", "CFNumberGetValue", "CFRelease", "CFRetain", "CFStringCreateWithCString",
             "CMBlockBufferCopyDataBytes", "CMBlockBufferCreateWithMemoryBlock", "CMBlockBufferGetDataLength",
             "CMBlockBufferReplaceDataBytes", "CMFormatDescriptionGetExtension", "CMSampleBufferCreateReady",
             "CMSampleBufferGetDataBuffer", "CMSampleBufferGetFormatDescription", "CMSampleBufferGetPresentationTimeStamp",

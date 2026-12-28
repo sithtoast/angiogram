@@ -50,6 +50,9 @@ while d.take()? is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
 - Damaged data doesn't end anything, and `damaged` counts it. The chip leaves out all pictures from there to the next keyframe. `open_decoder(.H264, chip: false)` leaves the chip out of it, which hides most damage instead. Interlaced H.264, MPEG-2 and MPEG-4 never use the chip.
 - The size can change on the way. Look at each picture's `width` and `height`.
 - `dot_w` and `dot_h` say how wide and high a dot is. Older channels often have dots that aren't square.
+- HEVC can come with all its 10 bits: `open_decoder(.Hevc, deep: true)`. Pictures are then `P010`: like `Nv12`, but each number has two bytes, with the 10 bits at the upper end. Without `deep`, 10 bits become 8.
+- `light` says whether HEVC is HDR (`Pq` or `Hlg`). The numbers stay as they are in the video: bringing HDR down to a common screen is up to you.
+- `take_raw` gives a picture where macOS has it, as a `CVPixelBuffer`, without copying it. That's for showing it with Metal or Core Image. Close it soon. Pictures that the decoders here make have no such place, so it fails for them, and `take` still gives them.
 - When the times jump back, as when a source begins again, it goes on at the next keyframe. `restart` does that too, but drops what wasn't taken.
 
 ### Deinterlacing
@@ -90,12 +93,12 @@ It makes the very same pictures as FFmpeg with `-flags bitexact -idct simple`, b
 
 ## What it can't do
 
-- HDR or 10 bits. Such video comes out with 8 bits.
+- Encode HDR or 10 bits, or turn HDR into plain colour. H.264 with 10 bits comes out with 8.
 - Sound, or files such as MP4 and MPEG-TS. It's for the video stream only.
 - Resize pictures.
 - For sure: interlaced H.264 whose two halves come as separate pictures. There's code for it, but `open_decoder` hasn't been tested with such video.
 - MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.
-- Work with pictures on the graphics chip without copying them.
+- Encode pictures that are on the graphics chip without copying them.
 
 ## Licence
 
