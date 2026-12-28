@@ -31,6 +31,11 @@ priv fn begin(mut d: Decoder, h: Head, film: Film, time: u64) {
         f.key = h.key
         f.by_field = h.field > 0
         f.mixed = film.mixed && h.field == 0
+        // Many films could have pictures with two moments, and never do. If nothing says so, one that's in halves or woven shows
+        // that they do, and from then on its other pictures count as such too.
+        if f.by_field || f.mixed { d.halved = true }
+        f.moments = !film.whole && (d.told.moments == 2 || d.told.moments == 0 && d.halved)
+        f.low_first = d.told.low_first
         std.mem.replace(mut d.job.now, f)
         if d.frames.is_empty() && !h.key { d.since = -0x7fff_ffff; d.fresh = true }
     }
@@ -39,6 +44,7 @@ priv fn begin(mut d: Decoder, h: Head, film: Film, time: u64) {
     d.job.now.unwrapped = h.number
     d.job.now.used = h.importance > 0
     if d.fresh { d.fresh = false; d.since = if h.field == 0 { std.num.min(order[0], order[1]) } else { order[h.field.to_u64() - 1] } }
+    d.told = Told {}
     d.started = true
     d.job.open = true
     d.job.across = film.across
@@ -75,6 +81,8 @@ priv fn new_frame(mut d: Decoder, film: Film) -> Frame {
     f.fields = 0
     f.by_field = false
     f.mixed = false
+    f.moments = false
+    f.low_first = false
     f.waits = false
     f.leaves = false
     f.missing = false

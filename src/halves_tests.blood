@@ -1,0 +1,65 @@
+/// Interlaced H.264 with its halves as pictures of their own, next to whole pictures. test/h264_made_up.py made it, with what's in it at random.
+namespace angiogram
+
+/// All pictures of a bare stream: one number for what's in them, and for each whether it holds two moments and whether the topmost row comes first.
+fn halves_of(rows: [str]) -> (u64, Vec<(bool, bool)>) {
+    let d: Vec<u8> = []
+    for r in rows { let _ = d.push_hex_decoded(r) ?? 0 }
+    let v = angiogram.h264.decoder()
+    let p = angiogram.h264.Picture {}
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    let held: Vec<(bool, bool)> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i <= d.len() {
+        let end = i + 3 > d.len()
+        if !end && (d[i] != 0 || d[i + 1] != 0 || d[i + 2] != 1) { i += 1; continue }
+        if from > 0 { v.decode_part(d[from..if end { d.len() } else { i }], 0) }
+        if end { v.end() }
+        while v.picture(mut p) is .Some(_) {
+            for plane in [p.y.clone(), p.u.clone(), p.v.clone()] { for x in plane { sum = (sum ^ x.to_u64()).wrapping_mul(0x100_0000_01b3) } }
+            held.push((p.interlaced, p.top_first))
+        }
+        if end { break }
+        i += 3
+        from = i
+    }
+    (sum, held)
+}
+
+test "halves of H.264 make the same pictures as FFmpeg's, and messages say what each one holds" {
+    let (sum, held) = halves_of([
+        "00000001674d001fe5292684000003000400000300ca7c58b6580000000168dfbc800000000106010a48040000030040200000030280000000016588",
+        "870002082122010df7a9cdab31a8f4bb8e8e2f44225dcffffe40c7268c28cf74cf08ee523e60c198dff5355a8df2a56043b0f5800000000161888402",
+        "1c8653023b160804d7da0858f6067a0094af18d3e506cbb3e530a536d8e8202ab3cbb352aa9964f545f6198249247000000001060101428000000001",
+        "619a38150c620441829111a360e6a2f18000000001619a301d8c6408034080a0e04c08c140701541e0d02204810b56970463196ff1be194150de9b03",
+        "05bc6f8f4e44c846da0258f1017c0883b162a28198dc9889a82367c3388d6aa3a130b0faec0f8c0f580000000106010a480400000300402000000302",
+        "8000000001619a5844831a0f82a41a054180b81206a0c082c8899111108488fe13affa42f94350ee00000001619a504ca31841e4190448321e83e130",
+        "6c70280506d53c148e268af87322234c8d82f0901201778e84b059c80cde47488490f202302182cfc190fc0000000106010a4a040000030050200000",
+        "03028000000001019e7822630ac90818c8453d10ab608ea7c74b68d458f5840b519049e0beb268e6f4ed5f65ab500963e994c7563c7d559af40c7ee4",
+        "0146666000000001019e702e6302b22132309f415211a022f83102802718b3e6d50931f041070486b1be68d2800000000106010a4804000003004020",
+        "000003028000000001019e7832630328b1a42101f82d12242e230815a847ac244298203408660741144d175400000001019e703a6303b6c2ad154238",
+        "a1d8c51941763f4faa899acc2efcf901ba80",
+    ])
+    assert sum == 0x89b_b614_108e_2569
+    assert held.len() == 5
+    for i in 0..5u64 { assert held[i].0 == (i == 1 || i == 2); if held[i].0 { assert !held[i].1 } }
+}
+
+test "without messages, H.264 counts as interlaced from the first halves on" {
+    let (sum, held) = halves_of([
+        "00000001674d001fe5292284000003000400000300ca3c58b6580000000168debc80000000016588820082224a5fffff93ffff71b56e32b1d9302e35",
+        "958abfffff90296e4aade50b436da012ae54758ee180f5ccd5e4da7270ffffe5d94cd8d3896c0f6bf04a5cb426bfffffdff9ec7cdef17776f1f5f926",
+        "618bbb63f98c2fffff9200000001619a204582928368d67c6976f714a910ca92a61c5666b8903c88b14a8867e4ed0850089e4f423088dc7c000494ae",
+        "a8d165a903b5f63ae32886c522c2ba452136742ce3e888b7571964211930a409c09e087e0af07823e12822f000000001019e50124202256867f8d688",
+        "3f0d010c2488938c6a3f83516ff6aaa6b61f1bdbf000000001019e581e421bc75e13c09d44e2ad122c6e4c9c756020542f8d63c625ea91448787dd71",
+        "95f0932336369345e4224ca2b1011c00000001619a406541142b636a4f578d60732cc1e4e1a6ba46ddc0156682aaa2adbc60c4343544c35b014ba971",
+        "9d7a8e7b929368c1a6c58a0ffd1058a512c8972f087583165171b1b558b179c101e573c53f3fcb1611c5375487f2223efc6c3a0863413812608ce04e",
+        "431172b868a959ca55ebd75566c1a08a8e422aa0a821045e30704b3e404f45e28c00000001619a6085668bb17da505f0e0d28c9c7d3f20a32a35857f",
+        "dfa5562d945b49b18e3fc811a5c298c701c8ce5ab4c6cc402580845557d431c38ba578443fb7ca386a3f1fb0ff00fcc24c34efcf55bf182b16e0514b",
+        "9ffb416c",
+    ])
+    assert sum == 0xf91b_c482_f02e_3c53
+    // Here in the order they're shown. The third was decoded before the first with halves.
+    assert held == [(false, true), (true, true), (false, true), (true, true), (true, true)]
+}

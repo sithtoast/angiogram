@@ -12,6 +12,9 @@ pub struct Picture {
     pub y: Vec<u8> = [],
     pub u: Vec<u8> = [],
     pub v: Vec<u8> = [],
+    /// Whether it holds two moments, one in the even rows and one in the odd ones, and whether the even rows, with the topmost, come first.
+    pub interlaced: bool = false,
+    pub top_first: bool = true,
 }
 
 /// A movement in quarters of a dot.
@@ -83,6 +86,9 @@ priv struct Frame {
     fields: u8 = 0,
     by_field: bool = false,
     mixed: bool = false,
+    /// Whether it holds two moments, and whether the odd rows come first if `order` doesn't tell.
+    moments: bool = false,
+    low_first: bool = false,
     /// It's still to be shown, or on its way out.
     waits: bool = false,
     leaves: bool = false,
@@ -148,6 +154,10 @@ priv struct Film {
     /// How many pictures can come before ones that are shown earlier.
     ahead: u64 = 16,
     room: u64 = 16,
+    /// How long the parts of a message about a picture's time are that aren't needed here: two delays, and what's added to a clock. Whether the message says what a picture holds.
+    delays: u64 = 0,
+    offset: u64 = 24,
+    tells: bool = false,
 }
 
 /// What applies to a few pictures (a picture parameter set).
@@ -305,7 +315,15 @@ pub struct Decoder {
     priv across: u64 = 0,
     priv down: u64 = 0,
     priv at_once: bool = false,
+    /// What was said about the next picture.
+    priv told: Told = Told {},
+    /// Whether there was a picture in halves or a woven one in this film.
+    priv halved: bool = false,
 }
+
+/// What a message says a picture holds: 1 for one moment, 2 for two, and 0 if there was none.
+@derive(Copy)
+priv struct Told { moments: u8 = 0, low_first: bool = false }
 
 /// What the numbers in the next picture count from.
 @derive(Copy)
@@ -431,6 +449,7 @@ pub fn Decoder.reset(mut d: Decoder) {
     forget(mut d)
     d.last = Last {}
     d.started = false
+    d.told = Told {}
 }
 
 /// The next picture to show and its time, if there's one by now.
@@ -446,6 +465,8 @@ pub fn Decoder.picture(mut d: Decoder, mut p: Picture) -> Option<u64> {
         let h: u64 = f.down * 16 - y - f.cut[3]
         p.w = w
         p.h = h
+        p.interlaced = f.moments
+        p.top_first = is_top_first(f.order, f.low_first)
         copy_out(mut p.y, f.y, f.across * 16, x, y, w, h)
         copy_out(mut p.u, f.u, f.across * 8, x / 2, y / 2, (w + 1) / 2, (h + 1) / 2)
         copy_out(mut p.v, f.v, f.across * 8, x / 2, y / 2, (w + 1) / 2, (h + 1) / 2)
@@ -453,6 +474,9 @@ pub fn Decoder.picture(mut d: Decoder, mut p: Picture) -> Option<u64> {
     }
     .None
 }
+
+/// Whether the topmost row belongs to the first of two moments.
+priv fn is_top_first(order: [i32; 2], low_first: bool) -> bool { order[0] < order[1] || order[0] == order[1] && !low_first }
 
 pub fn copy_out(mut to: Vec<u8>, from: [u8], stride: u64, x: u64, y: u64, w: u64, h: u64) {
     to.clear()
@@ -472,6 +496,7 @@ priv fn take_part(mut d: Decoder, p: [u8], time: u64) -> bool {
             if !f.ok { return false }
             // The pictures made so far belong to the film as it was.
             if d.job.open && d.job.head.film == n { finish(mut d) }
+            if f.whole { d.halved = false }
             d.films[n] = f
             d.scaled = NONE
             true
@@ -487,8 +512,54 @@ priv fn take_part(mut d: Decoder, p: [u8], time: u64) -> bool {
             true
         },
         // A place to start from, even if no picture there is complete in itself.
-        6 => { if p.len() > 1 && p[1] == 6 { d.started = true }; false },
+        6 => { if p.len() > 1 && p[1] == 6 { d.started = true }; read_told(mut d, p); false },
         _ => false,
+    }
+}
+
+/// Reads what a message says about the time of the next picture, which includes whether it holds two moments.
+@overflow(wrap)
+priv fn read_told(mut d: Decoder, p: [u8]) {
+    let film: u64 = d.film
+    if !d.films[film].ok { for i in 0..d.films.len() { if d.films[i].ok { film = i; break } } }
+    if !d.films[film].ok || !d.films[film].tells { return }
+    let b: Bits = Bits { at: 0, end: 0 }
+    let s: Vec<u8> = unwrap(p, mut b)
+    let n: u64 = b.end / 8
+    let at: u64 = 0
+    while at + 2 < n {
+        let kind: u64 = 0
+        let size: u64 = 0
+        while at < n && s[at] == 255 { kind += 255; at += 1 }
+        kind += s[at].to_u64()
+        at += 1
+        while at < n && s[at] == 255 { size += 255; at += 1 }
+        size += s[at].to_u64()
+        at += 1
+        if kind != 1 || size == 0 || at + size > n { at += size; continue }
+        b.at = at * 8 + d.films[film].delays
+        let end: u64 = (at + size) * 8
+        if b.at + 4 > end { return }
+        let what: u32 = b.take(s, 4)
+        if what > 8 { return }
+        // Both halves in one of the two orders, or one half. The rest are whole, with a part of them shown for longer or not.
+        let told: Told = Told { moments: if what >= 1 && what <= 4 { 2 } else { 1 }, low_first: what == 2 || what == 4 || what == 6 }
+        // Clocks say what it was before it was encoded, which is better to know.
+        let clocks: u64 = match what { 0 | 1 | 2 => 1, 3 | 4 | 7 => 2, _ => 3 }
+        let seen: u32 = 0
+        for _ in 0..clocks {
+            if b.at + 1 > end || !b.bit(s) { continue }
+            if b.at + 19 > end { break }
+            seen |= 1 << b.take(s, 2)
+            b.at += 6
+            let full: bool = b.bit(s)
+            b.at += 10
+            if full { b.at += 17 } else if b.bit(s) { b.at += 6; if b.bit(s) { b.at += 6; if b.bit(s) { b.at += 5 } } }
+            b.at += d.films[film].offset
+        }
+        if what <= 4 && seen & 3 != 0 { told.moments = if seen & 2 != 0 { 2 } else { 1 } }
+        d.told = told
+        return
     }
 }
 
@@ -650,10 +721,12 @@ priv fn read_extras(s: [u8], mut b: Bits, mut f: Film) {
         if n > 31 { return }
         let _ = b.take(s, 8)
         for _ in 0..n + 1 { let _ = b.number(s); let _ = b.number(s); let _ = b.bit(s) }
-        let _ = b.take(s, 20)
+        let _ = b.take(s, 5)
+        f.delays = b.take(s, 5).to_u64() + b.take(s, 5).to_u64() + 2
+        f.offset = b.take(s, 5).to_u64()
     }
     if timed { let _ = b.bit(s) }
-    let _ = b.bit(s)
+    f.tells = b.bit(s)
     if b.bit(s) {
         let _ = b.bit(s)
         for _ in 0..4u64 { let _ = b.number(s) }
