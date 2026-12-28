@@ -206,6 +206,8 @@ pub struct Decoder {
     pub damaged: bool = false,
     /// Why the film can't be decoded, if it can't.
     pub refused: str = "",
+    /// Whether the last picture from `picture_nv12` holds two moments.
+    pub interlaced: bool = false,
 }
 
 pub fn decoder() -> Decoder { Decoder { job: Job { codes: codes() } } }
@@ -267,9 +269,11 @@ priv fn bits(s: [u8]) -> angiogram.h264.Bits { angiogram.h264.Bits { at: 0, end:
 @derive(Copy)
 pub struct Kind { pub picture: bool, pub key: bool, pub between: bool }
 
-pub fn Decoder.kind_of(d: Decoder, p: [u8]) -> Kind {
+pub fn Decoder.kind_of(d: Decoder, p: [u8]) -> Kind { kind_in(p, d.film.woven) }
+
+priv fn kind_in(p: [u8], was_woven: bool) -> Kind {
     let headers = false
-    let woven = d.film.woven
+    let woven = was_woven
     for u in units(p) {
         if u.kind == 15 && u.data.len() > 21 { headers = true; woven = u.data[5] >> 6 & 1 == 1 }
         if u.kind == 14 { headers = true }
@@ -280,6 +284,19 @@ pub fn Decoder.kind_of(d: Decoder, p: [u8]) -> Kind {
         return Kind { picture: true, key: headers || kind == WHOLE, between: kind == BOTH || kind == BETWEEN }
     }
     Kind { picture: false, key: false, between: false }
+}
+
+/// Whether decoding can begin with a packet. `heads` is what the file says before the first one.
+pub fn is_key(p: [u8], heads: [u8]) -> bool { kind_in(p, is_woven(heads)).key }
+
+/// Whether the picture in a packet is shown before the one in the packet that came before it, or before earlier ones.
+pub fn is_between(p: [u8], heads: [u8]) -> bool { kind_in(p, is_woven(heads)).between }
+
+/// Whether the headers say that there can be pictures of two halves.
+priv fn is_woven(heads: [u8]) -> bool {
+    let woven = false
+    for u in units(heads) { if u.kind == 15 && u.data.len() > 21 { woven = u.data[5] >> 6 & 1 == 1 } }
+    woven
 }
 
 /// Takes in the headers that a file has before the first packet, or that are in one.
@@ -851,6 +868,7 @@ pub fn Decoder.picture_nv12(mut d: Decoder, mut out: std.bytes.Bytes) -> Option<
     d.ready = 0
     let film = d.job.film
     if ready == 0 || !film.ok { return .None }
+    d.interlaced = if ready == 1 { d.job.now.form } else { d.job.new.form } != PLAIN
     if ready == 1 { .Some(copy_nv12(d.job.now, film, mut out)) } else { .Some(copy_nv12(d.job.new, film, mut out)) }
 }
 
