@@ -53,6 +53,74 @@ test "H.264 comes out in the order it's shown" { provide { Mac } { check_all(.H2
 test "MPEG-4 comes out in the order it's shown" { provide { Mac } { check_all(.Mpeg4, mpeg4_samples(), 96, 64)? } }
 test "HEVC comes out in the order it's shown" { provide { Mac } { check_all(.Hevc, hevc_samples(), 320, 192)? } }
 
+/// One number for all dots of all pictures.
+@overflow(wrap)
+priv fn sum_of(all: Vec<Picture>) -> u64 {
+    let x: u64 = 0xcbf2_9ce4_8422_2325
+    for p in all { for i in 0..p.pixels.len() { x = (x ^ p.pixels.byte(i).to_u64()) * 0x100_0000_01b3 } }
+    x
+}
+
+/// Whole pictures, two halves woven together, and two halves one after the other. What they come to is from FFmpeg's pictures.
+priv fn vc1_sets() -> Vec<(Vec<Sample>, u64)> { [(vc1_whole_samples(), 0x3e6aabb91f6fce2b), (vc1_woven_samples(), 0x4742e1613b3da853), (vc1_halves_samples(), 0x15232c04ca61a984)] }
+
+test "VC-1 comes out like FFmpeg's, in the order it's shown" {
+    provide { Mac } {
+        for (samples, sum) in vc1_sets() {
+            let all = decode_all(.Vc1, samples)?
+            assert all.len() == samples.len()
+            for i in 0..all.len() { assert all[i].at == i.to_i64() * 3000 }
+            assert sum_of(all) == sum
+        }
+    }
+}
+
+test "damaged VC-1 doesn't end it either" {
+    provide { Mac } {
+        let d = open_decoder(.Vc1)?
+        defer d.close()
+        let r: u64 = 12345
+        for (samples, sum) in vc1_sets() {
+            for round in 0i64..60 {
+                for s in samples {
+                    let data = data_of(s).view_range(0, data_of(s).len()).to_vec()
+                    // What's the same for all pictures stays, or nothing would be decoded.
+                    for _ in 0..round % 5 {
+                        r = (r * 1103515245 + 12345) % 2147483648
+                        let i = data.len() - 1 - r / 256 % (data.len() / 2)
+                        data[i] = (r / 65536 % 256).to_u8()
+                    }
+                    if round % 7 == 3 { data.truncate(r % data.len()) }
+                    try { d.push(data, s.at + round * 90000, s.decode_at + round * 90000)? } catch { Error { .. } => {} }
+                    while d.take()? is .Some(_) {}
+                }
+            }
+            let out: Vec<Picture> = []
+            d.restart()
+            push_all(mut d, samples, 9000000, mut out)?
+            d.finish()
+            while d.take()? is .Some(p) { out.push(p) }
+            assert sum_of(out) == sum
+            d.restart()
+        }
+    }
+}
+
+test "marks right after each other are only damage" {
+    provide { Mac } {
+        for codec in [Codec.Mpeg4, Codec.Vc1] {
+            let d = open_decoder(codec)?
+            defer d.close()
+            for hex in ["000001000001b6000001", "0000010000010d00000100", "00000100000100000100", "000001"] {
+                let data = std.bytes.Bytes.new()
+                let _ = data.push_hex_decoded(hex) ?? 0
+                d.push(data, 0, 0)?
+                assert d.take()? is .None
+            }
+        }
+    }
+}
+
 test "interlaced H.264 is known as such" {
     provide { Mac } {
         for p in decode_all(.H264, fields_samples())? { assert p.interlaced }
@@ -76,7 +144,7 @@ test "without reordering, a picture is there right after its push" {
 test "someone who joins midway begins at the next keyframe" {
     provide { Mac } {
         for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc, Codec.Mpeg4] {
-            let samples = match codec { .Mpeg2 => mpeg2_samples(), .H264 => h264_samples(), .Hevc => hevc_samples(), .Mpeg4 => mpeg4_samples() }
+            let samples = match codec { .Mpeg2 => mpeg2_samples(), .H264 => h264_samples(), .Hevc => hevc_samples(), _ => mpeg4_samples() }
             let count = samples.len()
             let d = open_decoder(codec)?
             defer d.close()
@@ -118,7 +186,7 @@ test "the size can change on the way" {
 test "damaged data doesn't end it" {
     provide { Mac } {
         for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc, Codec.Mpeg4] {
-            let samples = match codec { .Mpeg2 => mpeg2_samples(), .H264 => h264_samples(), .Hevc => hevc_samples(), .Mpeg4 => mpeg4_samples() }
+            let samples = match codec { .Mpeg2 => mpeg2_samples(), .H264 => h264_samples(), .Hevc => hevc_samples(), _ => mpeg4_samples() }
             let d = open_decoder(codec)?
             defer d.close()
             let r: u64 = 12345

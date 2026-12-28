@@ -1,16 +1,16 @@
 /// Video for Blood: pictures from MPEG-2, MPEG-4, H.264 and HEVC, whole pictures from interlaced ones, and H.264 and HEVC from pictures.
 ///
 /// `open_decoder` and `open_encoder` are where to begin, `angiogram.deinterlace` is for interlaced pictures, and
-/// `angiogram.h264` and `angiogram.mpeg4` are decoders that need nothing from macOS.
+/// `angiogram.h264`, `angiogram.mpeg4` and `angiogram.vc1` are decoders that need nothing from macOS.
 namespace angiogram
 
 /// What went wrong. `code` is macOS's own number for it, or 0.
 @derive(Show)
 pub struct Error { pub what: str, pub code: i32 = 0 }
 
-/// A kind of video. `Mpeg2` and `Mpeg4` can only be decoded. `Mpeg4` is what Xvid and DivX make, and not H.264.
+/// A kind of video. `Mpeg2`, `Mpeg4` and `Vc1` can only be decoded. `Mpeg4` is what Xvid and DivX make, and not H.264.
 @derive(Copy, Eq, Show)
-pub enum Codec { Mpeg2, H264, Hevc, Mpeg4 }
+pub enum Codec { Mpeg2, H264, Hevc, Mpeg4, Vc1 }
 
 /// Ticks for each second in the times here, as in broadcast video.
 pub const TICKS: i64 = 90000

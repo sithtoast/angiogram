@@ -40,7 +40,7 @@ priv fn next_mark(d: [u8], at: u64) -> u64 {
 }
 
 priv fn read_piece(mut h: Headers, d: [u8]) -> Piece {
-    match h.codec { .Mpeg2 => h.read_mpeg2(d), .Mpeg4 => read_mpeg4(d), _ => h.read_units(d) }
+    match h.codec { .Mpeg2 => h.read_mpeg2(d), .Mpeg4 => read_mpeg4(d), .Vc1 => read_vc1(d), _ => h.read_units(d) }
 }
 
 priv fn Headers.read_mpeg2(mut h: Headers, d: [u8]) -> Piece {
@@ -78,6 +78,13 @@ priv fn read_mpeg4(d: [u8]) -> Piece {
     let p = Piece { body: std.bytes.Bytes.new(), key: angiogram.mpeg4.is_key(d) }
     let at = next_mark(d, 0)
     while at + 4 <= d.len() && !p.picture { p.picture = d[at + 3] == 0xb6; at = next_mark(d, at + 3) }
+    p.body.push_bytes(d)
+    p
+}
+
+/// Here too. Whether there's a picture, and what kind, only that decoder knows.
+priv fn read_vc1(d: [u8]) -> Piece {
+    let p = Piece { body: std.bytes.Bytes.new() }
     p.body.push_bytes(d)
     p
 }

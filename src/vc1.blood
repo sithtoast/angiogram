@@ -1,0 +1,892 @@
+/// VC-1 video (the advanced profile, as in WMV files, on Blu-rays and in MKVs), as SMPTE 421M describes it: packets in, pictures out.
+///
+/// A picture is made of blocks of 16 by 16 dots. Each is stored whole, or moved here from the picture before, or
+/// from the ones before and after, and then corrected. Pictures are whole, or two halves of every other row, either
+/// woven together or one after the other. A picture comes out as soon as it's made, so whoever uses this puts them
+/// in the order they're shown.
+namespace angiogram.vc1
+
+/// A movement in quarters of a dot, or in halves in some pictures that are stored in halves.
+@derive(Copy, Eq)
+priv struct Vector { x: i32 = 0, y: i32 = 0 }
+priv const STILL: Vector = Vector { x: 0, y: 0 }
+
+// Kinds of pictures: whole, from the one before, from both sides, and whole but between two others.
+priv const WHOLE: u8 = 0
+priv const BEFORE: u8 = 1
+priv const BOTH: u8 = 2
+priv const BETWEEN: u8 = 3
+
+// How rows are stored: one after the other, two halves woven together, or one half and then the other.
+priv const PLAIN: u8 = 0
+priv const WOVEN: u8 = 1
+priv const HALVED: u8 = 2
+
+// How a block moves: as one, in quarters, or in pictures of two halves each half apart, as one or in two columns.
+priv const ONE: u8 = 0
+priv const FOUR: u8 = 1
+priv const HALVES: u8 = 2
+priv const FOUR_HALVES: u8 = 3
+
+// What a picture can have a map of, with one bit for each block.
+priv const SKIPPED: u64 = 0
+priv const DIRECT: u64 = 1
+priv const FORWARD: u64 = 2
+priv const QUARTERED: u64 = 3
+priv const APART: u64 = 4
+priv const LEANING: u64 = 5
+priv const LAPPING: u64 = 6
+priv const MAPS: u64 = 7
+
+/// If blocks say for themselves how they're split.
+priv const EACH: u8 = 255
+
+priv const NONE: u64 = 0xffff_ffff_ffff
+
+/// How a block was made, for those after it, for smoothing, and for the pictures between.
+@derive(Copy)
+priv struct Block {
+    /// The part of the picture it's in, counted from 1, or 0 if it's still missing. Nothing is guessed across parts.
+    part: u32 = 0,
+    way: u8 = ONE,
+    /// A bit for each piece that's stored and not moved.
+    stored: u8 = 0,
+    /// Its rows of brightness are stored by halves: even ones first.
+    apart: bool = false,
+    laps: bool = false,
+    /// How its quarters move, from the picture before and then from the one after.
+    moves: [Vector; 8] = [STILL; 8],
+    /// Which of them come from the other half than the one they're in, a bit each, and then one for its colours.
+    other: u16 = 0,
+    /// How its colours move.
+    colour: Vector = STILL,
+    /// How each piece is split, and which quarters of it have coefficients.
+    split: [u8; 6] = [0; 6],
+    filled: [u8; 6] = [0; 6],
+}
+
+/// What a stored block leaves for its neighbours to guess from.
+@derive(Copy)
+priv struct Edge {
+    qp: i32 = 1,
+    /// Its average, first column and first row, for each piece, as stored.
+    level: [i32; 6] = [0; 6],
+    left: [i32; 48] = [0; 48],
+    top: [i32; 48] = [0; 48],
+}
+
+/// What a film's headers say.
+@derive(Copy)
+priv struct Film {
+    ok: bool = false,
+    w: u64 = 0, h: u64 = 0,
+    across: u64 = 0, down: u64 = 0,
+    /// The shape of a dot.
+    wide: u32 = 1, high: u32 = 1,
+    woven: bool = false,
+    // Which parts pictures' headers have.
+    repeats: bool = false, counts: bool = false, mixes: bool = false, whole_only: bool = false, hints: bool = false,
+    windows: bool = false, spans: bool = false,
+    /// So many buffers are described, and each entry says how full they are.
+    buffers: u64 = 0,
+    smooth: bool = false,
+    /// Colours move by halves of a dot only.
+    fast: bool = false,
+    far: bool = false, far_apart: bool = false,
+    varies: u32 = 0,
+    splits: bool = false,
+    laps: bool = false,
+    scale: u32 = 0,
+    /// By how much shown pictures are spread, or -1.
+    spread: [i32; 2] = [-1; 2],
+}
+
+/// What a picture's header says.
+@derive(Copy)
+priv struct Head {
+    kind: u8 = WHOLE,
+    form: u8 = PLAIN,
+    /// It's only the last one again.
+    again: bool = false,
+    top_first: bool = true,
+    /// For pictures in halves: what each is, which one this is, and whether it's the odd rows.
+    kinds: [u8; 2] = [WHOLE; 2],
+    second: bool = false,
+    odd: bool = false,
+    /// 1 to round halves down.
+    down: i32 = 0,
+    index: u64 = 1,
+    qp: i32 = 1,
+    /// 1 if it's half a step coarser than `qp`.
+    half: i32 = 0,
+    /// Steps are all the same, also the first.
+    even: bool = true,
+    /// How `qp` changes: 0 not at all, 1 at some edges (left, top, right, bottom), 2 by block between two, 3 by block.
+    varies: u8 = 0,
+    edges: u8 = 0,
+    other_qp: i32 = 1,
+    /// Whether stored blocks run into each other: 0 no, 1 yes, 2 those that say so.
+    laps: u8 = 0,
+    bright_waves: u64 = 0, colour_waves: u64 = 0,
+    levels: u64 = 0,
+    split: u8 = 0,
+    /// How far between its neighbours it is, in parts of 256, and whether that's before the middle.
+    part: i32 = 128, early: bool = false,
+    /// How many pictures are between the two that others are made from.
+    span: i32 = 0,
+    // Movements: in quarters, with the better filter, and whether quarters can move apart.
+    quarters: bool = true, fine: bool = true, mixed: bool = false,
+    reach: [u64; 2] = [9, 8],
+    range: [i32; 2] = [256, 128],
+    longer: [bool; 2] = [false; 2],
+    moves: u64 = 0, pieces: u64 = 0, ways: u64 = 0, twos: u64 = 0, fours: u64 = 0,
+    /// For halves: whether they can come from two others, and else which one.
+    from_two: bool = false, from_far: bool = false,
+    /// Brightness changes from the picture before: for the even rows and the odd ones.
+    fades: [bool; 2] = [false; 2],
+    fade: [u32; 4] = [0; 4],
+}
+
+/// Room for a picture in whole blocks, with 32 bytes more after the end for reading ahead.
+priv struct Frame {
+    y: Vec<u8> = [], u: Vec<u8> = [], v: Vec<u8> = [],
+    blocks: Vec<Block> = [],
+    time: u64 = 0,
+    holes: u64 = 0,
+    top_first: bool = true,
+    form: u8 = PLAIN,
+    kinds: [u8; 2] = [WHOLE; 2],
+    quarters: [bool; 2] = [true; 2],
+    span: i32 = 0,
+    /// What's made from it takes other levels than those it has: 256 for brightness and 256 for colours, for the even rows and then for the odd ones.
+    faded: [bool; 2] = [false; 2],
+    levels: Vec<u8> = [],
+}
+
+/// Everything about the picture that's being made.
+priv struct Job {
+    film: Film = Film {},
+    head: Head = Head {},
+    data: Vec<u8> = [],
+    b: angiogram.h264.Bits = angiogram.h264.Bits { at: 0, end: 0 },
+    codes: Codes,
+    now: Frame = Frame {},
+    /// The two last pictures that others are made from, the older one first.
+    old: Frame = Frame {},
+    new: Frame = Frame {},
+    edges: Vec<Edge> = [],
+    /// Stored blocks that run into each other wait here.
+    wait_y: Vec<i16> = [], wait_u: Vec<i16> = [], wait_v: Vec<i16> = [],
+    maps: Vec<bool> = [],
+    raw: [bool; 7] = [false; 7],
+    // The rows of blocks in this picture or half, and where its records begin.
+    down: u64 = 0, base: u64 = 0,
+    // The block it's at, counted in the picture or half and in the records.
+    m: u64 = 0, n: u64 = 0, x: u64 = 0, y: u64 = 0,
+    part: u32 = 0,
+    qp: i32 = 1,
+    left: u64 = NONE, up: u64 = NONE, up_left: u64 = NONE, up_right: u64 = NONE,
+    /// How many bits levels and zeros have that are written out, or 0 if that isn't known yet.
+    level_bits: u64 = 0, zero_bits: u64 = 0,
+    waves: [i32; 64] = [0; 64],
+    /// For halves: how movements from one relate to those from the other, before and after.
+    scales: [Scale; 2] = [Scale {}; 2],
+    room: [u8; 1024] = [0; 1024],
+    guess: [u8; 1024] = [0; 1024],
+}
+
+pub struct Decoder {
+    priv job: Job,
+    /// How many pictures there are to make others from: up to 2.
+    priv known: u64 = 0,
+    priv film: Film = Film {},
+    /// 0 if no picture is ready, 1 if it's the one in `now`, and 2 if it's in `new`.
+    priv ready: u8 = 0,
+    /// Something wasn't as it should be in what was decoded last.
+    pub damaged: bool = false,
+    /// Why the film can't be decoded, if it can't.
+    pub refused: str = "",
+}
+
+pub fn decoder() -> Decoder { Decoder { job: Job { codes: codes() } } }
+
+/// What the pictures look like.
+@derive(Copy)
+pub struct Look { pub w: u64, pub h: u64, pub wide: u32, pub high: u32, pub interlaced: bool }
+
+pub fn Decoder.look(d: Decoder) -> Option<Look> {
+    let f = d.job.film
+    if f.ok { .Some(Look { w: f.w, h: f.h, wide: f.wide, high: f.high, interlaced: f.woven && !f.whole_only }) } else { .None }
+}
+
+/// Where the next mark (0, 0, 1) begins from `at` on, or the end.
+priv fn next_mark(d: [u8], at: u64) -> u64 {
+    let i = at
+    while i + 3 <= d.len() {
+        if d[i + 2] > 1 { i += 3 } else if d[i + 2] == 1 && d[i] == 0 && d[i + 1] == 0 { return i } else { i += 1 }
+    }
+    d.len()
+}
+
+/// A piece of a packet: what kind it is, and what's in it without the bytes that only keep it from looking like a mark.
+priv struct Unit { kind: u8, data: Vec<u8> }
+
+priv const PICTURE: u8 = 13
+
+priv fn units(p: [u8]) -> Vec<Unit> {
+    let out: Vec<Unit> = []
+    let at = next_mark(p, 0)
+    // Some files leave out the mark in front of a picture.
+    let front = false
+    for x in p[0..at] { if x != 0 { front = true; break } }
+    if front { out.push(Unit { kind: PICTURE, data: plain(p[0..at]) }) }
+    while at + 4 <= p.len() {
+        let end = next_mark(p, at + 4)
+        out.push(Unit { kind: p[at + 3], data: plain(p[at + 4..end]) })
+        at = end
+    }
+    out
+}
+
+/// Reading goes past the end by some bytes, so there are 16 more.
+priv fn plain(p: [u8]) -> Vec<u8> {
+    let s: Vec<u8> = Vec.with_capacity(p.len() + 16)
+    let from: u64 = 0
+    let i: u64 = 2
+    while i + 1 < p.len() {
+        if p[i] == 3 && p[i - 1] == 0 && p[i - 2] == 0 && p[i + 1] < 4 { s.push_bytes(p[from..i]); from = i + 1; i += 3 } else { i += 1 }
+    }
+    s.push_bytes(p[from..])
+    for _ in 0..16u64 { s.push(0) }
+    s
+}
+
+priv fn bits(s: [u8]) -> angiogram.h264.Bits { angiogram.h264.Bits { at: 0, end: (s.len() - 16) * 8 } }
+
+/// What a packet holds: a picture, whether decoding can begin with it, and whether it's between others, so that it's shown before the one that came before it.
+@derive(Copy)
+pub struct Kind { pub picture: bool, pub key: bool, pub between: bool }
+
+pub fn Decoder.kind_of(d: Decoder, p: [u8]) -> Kind {
+    let headers = false
+    let woven = d.film.woven
+    for u in units(p) {
+        if u.kind == 15 && u.data.len() > 21 { headers = true; woven = u.data[5] >> 6 & 1 == 1 }
+        if u.kind == 14 { headers = true }
+        if u.kind != PICTURE { continue }
+        let b = bits(u.data)
+        if woven && b.bit(u.data) && b.bit(u.data) { let k = b.take(u.data, 3); return Kind { picture: true, key: headers || k < 2, between: k >= 4 } }
+        let kind = read_kind(mut b, u.data)
+        return Kind { picture: true, key: headers || kind == WHOLE, between: kind == BOTH || kind == BETWEEN }
+    }
+    Kind { picture: false, key: false, between: false }
+}
+
+/// Takes in the headers that a file has before the first packet, or that are in one.
+pub fn Decoder.header(mut d: Decoder, p: [u8]) { for u in units(p) { d.take_header(u) } }
+
+priv fn Decoder.take_header(mut d: Decoder, u: Unit) {
+    if u.kind == 15 { d.take_film(u.data) } else if u.kind == 14 { d.take_entry(u.data) }
+}
+
+/// Decodes a packet, whose picture is shown at `time`. Answers whether there's a picture now.
+pub fn Decoder.decode(mut d: Decoder, p: [u8], time: u64) -> bool {
+    d.ready = 0
+    d.damaged = false
+    let parts: Vec<Unit> = []
+    for u in units(p) {
+        if u.kind == 14 || u.kind == 15 { if parts.is_empty() { d.take_header(u) } }
+        else if u.kind == PICTURE { if !parts.is_empty() { break }; parts.push(Unit { kind: u.kind, data: u.data.clone() }) }
+        else if (u.kind == 11 || u.kind == 12) && !parts.is_empty() { parts.push(Unit { kind: u.kind, data: u.data.clone() }) }
+    }
+    if parts.is_empty() { d.damaged = true; return false }
+    if !d.job.film.ok { return false }
+    d.take_picture(parts, time)
+    d.ready != 0
+}
+
+/// Forgets all pictures, to go on somewhere else.
+pub fn Decoder.reset(mut d: Decoder) {
+    d.known = 0
+    d.ready = 0
+}
+
+/// Takes in what's the same for all pictures.
+priv fn Decoder.take_film(mut d: Decoder, s: [u8]) {
+    let b = bits(s)
+    let f = Film {}
+    if b.take(s, 2) != 3 { d.refused = "VC-1 of the simple or main profile (WMV3)"; return }
+    b.at += 3
+    if b.take(s, 2) != 1 { d.refused = "colours at another size than half"; return }
+    b.at += 8
+    f.hints = b.bit(s)
+    f.w = b.take(s, 12).to_u64() * 2 + 2
+    f.h = b.take(s, 12).to_u64() * 2 + 2
+    f.repeats = b.bit(s)
+    f.woven = b.bit(s)
+    f.counts = b.bit(s)
+    f.mixes = b.bit(s)
+    b.at += 1
+    f.whole_only = b.bit(s)
+    if b.bit(s) {
+        b.at += 28
+        if b.bit(s) {
+            let shape = b.take(s, 4)
+            if shape == 15 { f.wide = b.take(s, 8) + 1; f.high = b.take(s, 8) + 1 }
+            else {
+                let (w, h): (u32, u32) = match shape {
+                    2 => (12, 11), 3 => (10, 11), 4 => (16, 11), 5 => (40, 33), 6 => (24, 11), 7 => (20, 11), 8 => (32, 11),
+                    9 => (80, 33), 10 => (18, 11), 11 => (15, 11), 12 => (64, 33), 13 => (160, 99), _ => (1, 1),
+                }
+                f.wide = w
+                f.high = h
+            }
+        }
+        if b.bit(s) { let size: u64 = if b.bit(s) { 16 } else { 12 }; b.at += size }
+        if b.bit(s) { b.at += 24 }
+    }
+    if b.bit(s) { f.buffers = b.take(s, 5).to_u64() }
+    if b.at > b.end { return }
+    d.refused = ""
+    d.film = f
+}
+
+/// Takes in what's the same for all pictures until the next point where decoding can begin.
+priv fn Decoder.take_entry(mut d: Decoder, s: [u8]) {
+    if d.film.w == 0 || !d.refused.is_empty() { return }
+    let b = bits(s)
+    let f = d.film
+    b.at += 2
+    f.windows = b.bit(s)
+    f.spans = b.bit(s)
+    f.smooth = b.bit(s)
+    f.fast = b.bit(s)
+    f.far = b.bit(s)
+    f.varies = b.take(s, 2)
+    f.splits = b.bit(s)
+    f.laps = b.bit(s)
+    f.scale = b.take(s, 2)
+    b.at += f.buffers * 8
+    if b.bit(s) { f.w = b.take(s, 12).to_u64() * 2 + 2; f.h = b.take(s, 12).to_u64() * 2 + 2 }
+    if f.far { f.far_apart = b.bit(s) }
+    for i in 0..2u64 { if b.bit(s) { f.spread[i] = b.take(s, 3).to_i32() } }
+    if b.at > b.end { return }
+    f.across = (f.w + 15) / 16
+    f.down = (f.h + 15) / 16
+    f.ok = true
+    let same = d.job.film.ok && d.job.film.w == f.w && d.job.film.h == f.h
+    d.job.film = f
+    if same { return }
+    d.known = 0
+    // Halves can need a row more than the whole.
+    let n = f.across * ((f.h + 31) / 32) * 2
+    d.job.edges = Vec.filled(n, Edge {})
+    d.job.maps = Vec.filled(n * MAPS, false)
+    d.job.wait_y = []
+    d.job.now = frame(n)
+    d.job.old = frame(n)
+    d.job.new = frame(n)
+}
+
+priv fn frame(n: u64) -> Frame {
+    Frame { y: Vec.filled(n * 256 + 32, 16), u: Vec.filled(n * 64 + 32, 128), v: Vec.filled(n * 64 + 32, 128), blocks: Vec.filled(n, Block {}), levels: Vec.filled(1024, 0) }
+}
+
+priv fn read_kind(mut b: angiogram.h264.Bits, s: [u8]) -> u8 {
+    let ones = std.num.min((b.peek(s) ^ 0xffff_ffff).leading_zeros().to_u64(), 4)
+    b.at += std.num.min(ones + 1, 4)
+    match ones { 0 => BEFORE, 1 => BOTH, 2 => WHOLE, 3 => BETWEEN, _ => 9 }
+}
+
+/// Up to `most` ones and then a 0, which isn't there after the most.
+priv fn ones(mut b: angiogram.h264.Bits, s: [u8], most: u64) -> u64 {
+    let n: u64 = 0
+    while n < most && b.bit(s) { n += 1 }
+    n
+}
+
+/// Reads the header of a picture, and for one in halves, of its first half too. False if it can't be.
+priv fn Job.read_head(mut j: Job, s: [u8], mut b: angiogram.h264.Bits) -> bool {
+    let f = j.film
+    let h = Head {}
+    if f.woven && b.bit(s) { h.form = if b.bit(s) { HALVED } else { WOVEN } }
+    if h.form == HALVED {
+        let k = b.take(s, 3)
+        let (one, two) = if k >= 4 { (BOTH, BETWEEN) } else { (WHOLE, BEFORE) }
+        h.kinds = [if k & 2 != 0 { two } else { one }, if k & 1 != 0 { two } else { one }]
+        h.kind = h.kinds[0]
+    } else {
+        h.kind = read_kind(mut b, s)
+        if h.kind == 9 { h.kind = BEFORE; h.again = true }
+        h.kinds = [h.kind; 2]
+    }
+    if f.counts { b.at += 8 }
+    let shows: u64 = 1
+    if f.repeats {
+        if !f.woven || f.whole_only { shows = 1 + b.take(s, 2).to_u64() }
+        else { h.top_first = b.bit(s); shows = if b.bit(s) { 3 } else { 2 } }
+    } else if f.woven && !f.whole_only { shows = 2 }
+    if f.windows && b.bit(s) { b.at += shows * 64 }
+    if h.again { j.head = h; return true }
+    h.down = b.take(s, 1).to_i32()
+    if f.woven { b.at += 1 }
+    if h.form == PLAIN && f.mixes { b.at += 1 }
+    if h.form == HALVED {
+        h.odd = !h.top_first
+        if h.kind < BOTH { if f.spans { h.span = b.take(s, 2).to_i32(); if h.span == 3 { h.span += ones(mut b, s, 13).to_i32() } } }
+        else { read_part(mut b, s, mut h) }
+        j.head = h
+        return j.read_rest(s, mut b)
+    }
+    if h.form == PLAIN && h.kind == BOTH { read_part(mut b, s, mut h) }
+    j.head = h
+    j.read_rest(s, mut b)
+}
+
+/// How far between its neighbours a picture is.
+priv fn read_part(mut b: angiogram.h264.Bits, s: [u8], mut h: Head) {
+    let x = b.take(s, 3).to_u64()
+    let (n, d): (i32, u64) = if x < 7 { ([1i32, 1, 2, 1, 3, 1, 2][x], [2u64, 3, 3, 4, 4, 5, 5][x]) } else {
+        let y = std.num.min(b.take(s, 4).to_u64(), 13)
+        ([3i32, 4, 1, 5, 1, 2, 3, 4, 5, 6, 1, 3, 5, 7][y], [5u64, 5, 6, 6, 7, 7, 7, 7, 7, 7, 8, 8, 8, 8][y])
+    }
+    let parts: [i32; 8] = [256, 128, 85, 64, 51, 43, 37, 32]
+    h.part = n * parts[d - 1]
+    h.early = n.to_u64() * 2 < d
+}
+
+/// Reads what the headers of whole pictures and of halves have in common.
+priv fn Job.read_rest(mut j: Job, s: [u8], mut b: angiogram.h264.Bits) -> bool {
+    let f = j.film
+    let h = j.head
+    h.index = b.take(s, 5).to_u64()
+    if h.index == 0 { return false }
+    h.half = if h.index <= 8 { b.take(s, 1).to_i32() } else { 0 }
+    h.qp = h.index.to_i32()
+    h.even = f.scale == 3 || f.scale == 0 && h.index <= 8
+    if f.scale == 0 && h.index > 8 { h.qp = if h.index < 29 { h.qp - 3 } else if h.index == 31 { 31 } else { h.qp * 2 - 31 } }
+    if f.scale == 1 { h.even = b.bit(s) }
+    if f.hints { b.at += 2 }
+    if h.form == WOVEN && h.kind == BOTH { read_part(mut b, s, mut h) }
+    h.varies = 0
+    h.laps = 0
+    if h.kind == WHOLE || h.kind == BETWEEN {
+        if h.form == WOVEN && !j.read_map(s, mut b, APART) { return false }
+        if !j.read_map(s, mut b, LEANING) { return false }
+        if f.laps {
+            h.laps = if h.qp > 8 { 1 } else { ones(mut b, s, 2).to_u8() }
+            if h.qp <= 8 && h.laps == 2 && !j.read_map(s, mut b, LAPPING) { return false }
+        }
+        h.colour_waves = ones(mut b, s, 2)
+        h.bright_waves = ones(mut b, s, 2)
+        h.levels = b.take(s, 1).to_u64()
+        if f.varies != 0 { read_varies(mut b, s, f, mut h) }
+    } else {
+        if f.laps && h.kind == BEFORE && h.qp > 8 { h.laps = 1 }
+        h.from_two = h.kind == BOTH
+        h.from_far = false
+        if h.form == HALVED && h.kind == BEFORE {
+            h.from_two = b.bit(s)
+            h.from_far = !h.from_two && b.bit(s)
+        }
+        let far: u64 = if f.far { ones(mut b, s, 3) } else { 0 }
+        h.reach = [[9u64, 10, 12, 13][far], [8u64, 9, 10, 11][far]]
+        h.range = [1 << (h.reach[0] - 1).to_i32(), 1 << (h.reach[1] - 1).to_i32()]
+        h.longer = [false; 2]
+        if h.form != PLAIN && f.far_apart { let l = ones(mut b, s, 3); h.longer = [l == 1 || l == 3, l >= 2] }
+        h.quarters = true
+        h.fine = true
+        h.mixed = false
+        h.fades = [false; 2]
+        if h.form == WOVEN {
+            if h.kind == BEFORE { h.mixed = b.bit(s) }
+            if b.bit(s) { let by = b.take(s, 6); let up = b.take(s, 6); h.fades = [h.kind == BEFORE; 2]; h.fade = [by, up, by, up] }
+        } else if h.form == PLAIN && h.kind == BOTH { h.quarters = b.bit(s); h.fine = h.quarters }
+        else { read_way(mut b, s, mut h) }
+        if h.form == PLAIN && h.mixed && !j.read_map(s, mut b, QUARTERED) { return false }
+        if h.form == HALVED { if h.kind == BOTH && !j.read_map(s, mut b, FORWARD) { return false } }
+        else {
+            if h.kind == BOTH && !j.read_map(s, mut b, DIRECT) { return false }
+            if !j.read_map(s, mut b, SKIPPED) { return false }
+        }
+        if h.form == PLAIN { h.moves = b.take(s, 2).to_u64(); h.pieces = b.take(s, 2).to_u64() }
+        else {
+            h.ways = b.take(s, if h.form == WOVEN { 2 } else { 3 }).to_u64()
+            h.moves = b.take(s, if h.form == WOVEN || h.kind == BEFORE && !h.from_two { 2 } else { 3 }).to_u64()
+            h.pieces = b.take(s, 3).to_u64()
+            if h.form == WOVEN { h.twos = b.take(s, 2).to_u64() }
+            if h.mixed || h.form == WOVEN && h.kind == BOTH { h.fours = b.take(s, 2).to_u64() }
+        }
+        if f.varies != 0 { read_varies(mut b, s, f, mut h) }
+        h.split = 0
+        if f.splits { h.split = if b.bit(s) { b.take(s, 2).to_u8() } else { EACH } }
+        h.colour_waves = ones(mut b, s, 2)
+        h.bright_waves = h.colour_waves
+        h.levels = b.take(s, 1).to_u64()
+    }
+    j.head = h
+    b.at <= b.end
+}
+
+/// How finely blocks move, and whether brightness changes.
+priv fn read_way(mut b: angiogram.h264.Bits, s: [u8], mut h: Head) {
+    let coarse = h.qp > 12
+    // 0 quarters, 1 quarters and mixed, 2 halves, 3 halves with the simple filter.
+    let names: [u64; 4] = if coarse { [3, 0, 2, 1] } else { [0, 1, 2, 3] }
+    let n: u64 = 0
+    if h.kind == BOTH {
+        n = std.num.min(b.peek(s).leading_zeros().to_u64(), 3)
+        b.at += std.num.min(n + 1, 3)
+    } else {
+        n = std.num.min(b.peek(s).leading_zeros().to_u64(), 4)
+        b.at += std.num.min(n + 1, 4)
+        if n == 3 {
+            // Brightness changes, and the way comes after.
+            n = std.num.min(b.peek(s).leading_zeros().to_u64(), 3)
+            b.at += std.num.min(n + 1, 3)
+            if h.form == HALVED {
+                h.fades = if b.bit(s) { [true; 2] } else if b.bit(s) { [false, true] } else { [true, false] }
+                for i in 0..2u64 { if h.fades[i] { h.fade[i * 2] = b.take(s, 6); h.fade[i * 2 + 1] = b.take(s, 6) } }
+            } else {
+                let by = b.take(s, 6)
+                let up = b.take(s, 6)
+                h.fades = [true; 2]
+                h.fade = [by, up, by, up]
+            }
+        } else if n == 4 { n = 3 }
+    }
+    let way = names[n]
+    h.quarters = way < 2
+    h.fine = way < 3
+    h.mixed = way == 1
+}
+
+/// How steps vary within a picture.
+priv fn read_varies(mut b: angiogram.h264.Bits, s: [u8], f: Film, mut h: Head) {
+    h.varies = 1
+    h.edges = 15
+    if f.varies != 2 {
+        if !b.bit(s) { h.varies = 0; return }
+        match b.take(s, 2) {
+            0 => {},
+            1 => h.edges = [3u8, 6, 12, 9][b.take(s, 2).to_u64()],
+            2 => h.edges = 1 << b.take(s, 2).to_u8(),
+            _ => h.varies = if b.bit(s) { 2 } else { 3 },
+        }
+        // Half steps are only for blocks that go by the picture's own quality.
+        if h.varies == 3 { h.half = 0; return }
+    }
+    let more = b.take(s, 3).to_i32()
+    h.other_qp = if more == 7 { b.take(s, 5).to_i32() } else { h.qp + more + 1 }
+    h.other_qp = std.num.max(1, std.num.min(31, h.other_qp))
+}
+
+/// Reads a map with a bit for each block, unless each block has its own.
+@overflow(wrap)
+priv fn Job.read_map(mut j: Job, s: [u8], mut b: angiogram.h264.Bits, which: u64) -> bool {
+    let (rows, cols) = (j.down, j.film.across)
+    let n = rows * cols
+    let o = which * j.edges.len()
+    let flip = b.bit(s)
+    let zeros = b.peek(s) >> 28
+    j.raw[which] = false
+    let how: u64 = 0
+    if zeros >= 12 { how = 3; b.at += 2 }          // By sixes.
+    else if zeros >= 8 { how = 2; b.at += 2 }      // By twos.
+    else if zeros >= 6 { how = 5; b.at += 3 }      // By columns.
+    else if zeros >= 4 { how = 4; b.at += 3 }      // By rows.
+    else if zeros >= 2 { how = 10; b.at += 3 }     // By twos, and as changes.
+    else if zeros == 1 { how = 11; b.at += 4 }     // By sixes, and as changes.
+    else { j.raw[which] = true; b.at += 4; return true }
+    match how & 7 {
+        2 => {
+            let i: u64 = n & 1
+            if i == 1 { j.maps[o] = b.bit(s) }
+            while i < n {
+                let (x, y) = if !b.bit(s) { (false, false) } else if b.bit(s) { (true, true) } else { let y = b.bit(s); (!y, y) }
+                j.maps[o + i] = x
+                j.maps[o + i + 1] = y
+                i += 2
+            }
+        },
+        3 => {
+            let tall = rows % 3 == 0 && cols % 3 != 0
+            let (w, h): (u64, u64) = if tall { (2, 3) } else { (3, 2) }
+            let (x0, y0): (u64, u64) = if tall { (cols % 2, 0) } else { (cols % 3, rows % 2) }
+            let y = y0
+            while y < rows {
+                let x = x0
+                while x < cols {
+                    let k = six(mut b, s)
+                    for i in 0..6u64 { j.maps[o + (y + i / w) * cols + x + i % w] = k >> i & 1 == 1 }
+                    x += w
+                }
+                y += h
+            }
+            for x in 0..x0 { let on = b.bit(s); for y in 0..rows { j.maps[o + y * cols + x] = on && b.bit(s) } }
+            if y0 == 1 { let on = b.bit(s); for x in x0..cols { j.maps[o + x] = on && b.bit(s) } }
+        },
+        4 => for y in 0..rows { let on = b.bit(s); for x in 0..cols { j.maps[o + y * cols + x] = on && b.bit(s) } },
+        _ => for x in 0..cols { let on = b.bit(s); for y in 0..rows { j.maps[o + y * cols + x] = on && b.bit(s) } },
+    }
+    if how < 8 { if flip { for i in 0..n { j.maps[o + i] = !j.maps[o + i] } } }
+    else {
+        for y in 0..rows { for x in 0..cols {
+            let i = o + y * cols + x
+            let guess = if x == 0 && y == 0 { flip } else if y == 0 { j.maps[i - 1] } else if x == 0 { j.maps[i - cols] }
+                else if j.maps[i - 1] != j.maps[i - cols] { flip } else { j.maps[i - 1] }
+            j.maps[i] = j.maps[i] != guess
+        } }
+    }
+    b.at <= b.end
+}
+
+/// Six bits of a map, the first one lowest. A code that doesn't exist ends the reading.
+@overflow(wrap)
+priv fn six(mut b: angiogram.h264.Bits, s: [u8]) -> u64 {
+    let top = b.peek(s)
+    if top >> 28 != 1 { return few(mut b, s) }
+    b.at += 5
+    if top >> 27 == 3 { return few(mut b, s) ^ 63 }
+    let k = b.take(s, 5).to_u64()
+    if k.popcount() == 3 { return k }
+    if k.popcount() != 2 { b.at = b.end + 1 }
+    k | 32
+}
+
+/// Six bits of which at most two are 1.
+priv fn few(mut b: angiogram.h264.Bits, s: [u8]) -> u64 {
+    let x = b.peek(s)
+    if x >> 31 == 1 { b.at += 1; return 0 }
+    let k = (x >> 28).to_u64()
+    if k >= 2 { b.at += 4; return 1 << (k - 2) }
+    b.at += 8
+    if x >> 24 >= 15 { b.at = b.end + 1 }
+    [3u64, 5, 6, 9, 10, 12, 17, 18, 20, 24, 33, 34, 36, 40, 48, 0][(x >> 24 & 15).to_u64()]
+}
+
+/// What a map says about the block it's at.
+@inline(always)
+priv fn mapped(mut j: Job, which: u64) -> bool { if j.raw[which] { j.b.bit(j.data) } else { j.maps[which * j.edges.len() + j.m] } }
+
+/// Decodes a picture from its parts: the picture, and marks to go on from or the second half.
+priv fn Decoder.take_picture(mut d: Decoder, parts: Vec<Unit>, time: u64) {
+    let f = d.job.film
+    d.job.down = f.down
+    d.job.base = 0
+    let first = parts[0].data
+    let b = bits(first)
+    // Maps in the header are for a half if the picture is in halves.
+    if f.woven && b.peek(first) >> 30 == 3 { d.job.down = (f.h + 31) / 32 }
+    if !d.job.read_head(first, mut b) { d.damaged = true; return }
+    let h = d.job.head
+    let from_both = h.kinds[0] >= BOTH
+    let needs: u64 = if h.kinds[0] == WHOLE || h.kinds[0] == BETWEEN { 0 } else if from_both { 2 } else { 1 }
+    // The pictures around it have to be there. After a jump they aren't, and that's no damage.
+    if d.known < needs || h.kinds[1] == BOTH && d.known < 2 { return }
+    d.job.now.form = h.form
+    d.job.now.kinds = h.kinds
+    d.job.now.top_first = h.top_first
+    d.job.now.time = time
+    d.job.now.holes = 0
+    d.job.now.span = h.span
+    d.job.now.faded = [false; 2]
+    d.job.part = 0
+    for m in mut d.job.now.blocks { m.part = 0 }
+    if f.laps && d.job.wait_y.is_empty() {
+        let n = d.job.edges.len()
+        d.job.wait_y = Vec.filled(n * 256, 0)
+        d.job.wait_u = Vec.filled(n * 64, 0)
+        d.job.wait_v = Vec.filled(n * 64, 0)
+    }
+    if h.again {
+        d.job.down = f.down
+        d.job.head.quarters = true
+        d.job.part = 1
+        for m in 0..f.across * f.down { d.job.go_to(m); d.job.fill() }
+    } else {
+        let second = parts.len()
+        for i in 1..parts.len() { if parts[i].kind == 12 { second = i; break } }
+        if h.form != HALVED { second = parts.len() }
+        d.make(parts, 0, second, b.at)
+        if h.form == HALVED {
+            d.job.base = if h.odd { 0 } else { d.job.down * f.across }
+            d.job.head.second = true
+            d.job.head.odd = !h.odd
+            d.job.head.kind = h.kinds[1]
+            let ok = false
+            let at: u64 = 0
+            if second < parts.len() {
+                let b = bits(parts[second].data)
+                ok = d.job.read_rest(parts[second].data, mut b)
+                at = b.at
+            }
+            if ok { d.make(parts, second, parts.len(), at) }
+            else {
+                d.damaged = true
+                d.job.now.holes += d.job.down * f.across
+                d.job.head.kind = BEFORE
+                d.job.head.fades = [false; 2]
+                for m in 0..f.across * d.job.down { d.job.go_to(m); d.job.fill() }
+            }
+        }
+    }
+    if d.job.now.holes > 0 { d.damaged = true }
+    if from_both { d.ready = 1; return }
+    std.mem.swap(mut d.job.old, mut d.job.new)
+    std.mem.swap(mut d.job.new, mut d.job.now)
+    d.known = std.num.min(d.known + 1, 2)
+    d.ready = 2
+}
+
+/// Makes all blocks of a picture or a half from the parts from `first` to before `last`. What the first one stores begins at bit `at`.
+priv fn Decoder.make(mut d: Decoder, parts: Vec<Unit>, first: u64, last: u64, at: u64) {
+    let across = d.job.film.across
+    let h = d.job.head
+    if h.form == HALVED { d.job.base = if h.odd { d.job.down * across } else { 0 } }
+    d.job.now.quarters[if h.odd { 1u64 } else { 0 }] = h.quarters
+    if h.kind == BEFORE { d.job.set_fades() }
+    if h.form == HALVED && (h.kind == BEFORE || h.kind == BOTH) { set_scales(mut d.job) }
+    // Rows are counted on through the second half.
+    let skip: u64 = if h.second { d.job.down } else { 0 }
+    let row: u64 = 0
+    for i in first..last {
+        let next = d.job.down
+        if i + 1 < last { let b = bits(parts[i + 1].data); next = b.take(parts[i + 1].data, 9).to_u64(); next = if next >= skip { next - skip } else { 0 } }
+        if next <= row || next > d.job.down { next = if i + 1 < last { row } else { d.job.down } }
+        let b = bits(parts[i].data)
+        b.at = at
+        if i > first {
+            b.at = 9
+            // The header again. If that says it's another kind of picture, it's damaged.
+            if b.bit(parts[i].data) {
+                let ok = if h.second { d.job.read_rest(parts[i].data, mut b) } else { d.job.read_head(parts[i].data, mut b) }
+                let now = d.job.head
+                if !ok || now.form != h.form || now.kind != h.kind || now.odd != h.odd || now.second != h.second || now.again { d.job.head = h }
+            }
+        }
+        d.job.data = parts[i].data.clone()
+        d.job.b = b
+        d.job.part += 1
+        d.job.level_bits = 0
+        d.job.zero_bits = 0
+        let m = row * across
+        while m < next * across {
+            d.job.go_to(m)
+            if !d.job.block() || d.job.b.at > d.job.b.end { break }
+            m += 1
+        }
+        while m < next * across { d.job.go_to(m); d.job.fill(); d.job.now.holes += 1; m += 1 }
+        row = next
+    }
+    if h.laps != 0 { lap(mut d.job) }
+    if d.job.film.smooth { smooth(mut d.job) }
+}
+
+priv fn Job.block(mut j: Job) -> bool {
+    j.now.blocks[j.n] = Block { part: j.part }
+    if j.head.kind == WHOLE || j.head.kind == BETWEEN { return block_stored(mut j) }
+    match j.head.form { PLAIN => if j.head.kind == BOTH { block_between(mut j) } else { block_moved(mut j) }, HALVED => block_half(mut j), _ => block_woven(mut j) }
+}
+
+/// Sets what's around block `m`.
+@overflow(wrap)
+priv fn Job.go_to(mut j: Job, m: u64) {
+    let across = j.film.across
+    let n = j.base + m
+    j.m = m
+    j.n = n
+    j.x = m % across
+    j.y = m / across
+    j.left = if j.x > 0 { n - 1 } else { NONE }
+    let up = j.y > 0 && j.now.blocks[n - across].part == j.part
+    j.up = if up { n - across } else { NONE }
+    j.up_left = if up && j.x > 0 { n - across - 1 } else { NONE }
+    j.up_right = if up && j.x + 1 < across { n - across + 1 } else { NONE }
+    // Steps can be coarser or finer at the edges of the picture.
+    j.qp = j.head.qp
+    if j.head.varies == 1 {
+        let e = j.head.edges
+        if e & 1 != 0 && j.x == 0 || e & 2 != 0 && j.y == 0 || e & 4 != 0 && j.x + 1 == across || e & 8 != 0 && j.y + 1 == j.down { j.qp = j.head.other_qp }
+    }
+}
+
+/// Fills a block that's missing with what was there before.
+priv fn Job.fill(mut j: Job) {
+    j.now.blocks[j.n] = Block { part: j.part }
+    bring_one(mut j, 1, STILL, false)
+}
+
+/// Changes which levels are taken from pictures before this one, if its header says so.
+@overflow(wrap)
+priv fn Job.set_fades(mut j: Job) {
+    let h = j.head
+    for i in 0..2u64 {
+        if !h.fades[i] { continue }
+        let by = h.fade[i * 2].to_i32()
+        let up = h.fade[i * 2 + 1].to_i32()
+        let more: i32 = if up > 31 { up * 64 - 4096 } else { up * 64 }
+        let times = by + 32
+        if by == 0 { times = -64; more = 255 * 64 - up * 128 + (if up > 31 { 8192 } else { 0 }) }
+        // The second half is also made from the first one of the same picture.
+        if h.form == HALVED && h.second && (i == 1) != h.odd { fade(mut j.now, i, times, more) } else { fade(mut j.new, i, times, more) }
+    }
+}
+
+@overflow(wrap)
+priv fn fade(mut f: Frame, i: u64, times: i32, more: i32) {
+    if !f.faded[i] { for k in 0..512u64 { f.levels[i * 512 + k] = (k & 255).to_u8() } }
+    f.faded[i] = true
+    for k in 0..256u64 {
+        let y = f.levels[i * 512 + k].to_i32()
+        let c = f.levels[i * 512 + 256 + k].to_i32()
+        f.levels[i * 512 + k] = clip((times * y + more + 32) >> 6)
+        f.levels[i * 512 + 256 + k] = clip((times * (c - 128) + 8192 + 32) >> 6)
+    }
+}
+
+/// The picture that was decoded last, put into `out` as `Nv12`: all brightness, and then both parts of the colours next to each other.
+pub fn Decoder.picture_nv12(mut d: Decoder, mut out: std.bytes.Bytes) -> Option<angiogram.h264.Shown> {
+    let ready = d.ready
+    d.ready = 0
+    let film = d.job.film
+    if ready == 0 || !film.ok { return .None }
+    if ready == 1 { .Some(copy_nv12(d.job.now, film, mut out)) } else { .Some(copy_nv12(d.job.new, film, mut out)) }
+}
+
+/// Spreads levels around the middle, for films that are stored with less contrast than they have.
+priv fn spread(mut line: Vec<u8>, n: u64, by: i32) {
+    let to: [u8; 256] = [0; 256]
+    for i in 0..256u64 { to[i] = clip((((i.to_i32() - 128) * (by + 9) + 4) >> 3) + 128) }
+    for i in 0..n { line[i] = to[line[i].to_u64()] }
+}
+
+priv fn copy_nv12(f: Frame, film: Film, mut out: std.bytes.Bytes) -> angiogram.h264.Shown {
+    let (w, h) = (film.w, film.h)
+    let half = (w + 1) / 2
+    let low = (h + 1) / 2
+    out.clear()
+    out.reserve(w * h + half * 2 * low)
+    let line: Vec<u8> = Vec.filled(std.num.max(w, half * 2) + 32, 0)
+    for r in 0..h {
+        let o = r * film.across * 16
+        if film.spread[0] < 0 { out.push_bytes(f.y[o..o + w]); continue }
+        for i in 0..w { line[i] = f.y[o + i] }
+        spread(mut line, w, film.spread[0])
+        out.push_bytes(line[..w])
+    }
+    for r in 0..low {
+        let o = r * film.across * 8
+        let i: u64 = 0
+        while i < half {
+            let a = std.simd.u8x16.load_slice(f.u, o + i)
+            let b = std.simd.u8x16.load_slice(f.v, o + i)
+            std.simd.u8x16.store_slice(angiogram.dots.zip_low(a, b), mut line, i * 2)
+            std.simd.u8x16.store_slice(angiogram.dots.zip_high(a, b), mut line, i * 2 + 16)
+            i += 16
+        }
+        if film.spread[1] >= 0 { spread(mut line, half * 2, film.spread[1]) }
+        out.push_bytes(line[..half * 2])
+    }
+    angiogram.h264.Shown { time: f.time, w, h, wide: film.wide, high: film.high, top_first: f.top_first, holes: f.holes }
+}

@@ -1,0 +1,264 @@
+/// Pictures of two halves woven together: each block moves as a whole, or each half of it for itself.
+namespace angiogram.vc1
+
+/// The movement of block `at` for its row `r` and column `c` of quarters, as if it moved as a whole.
+@inline(always) @overflow(wrap)
+priv fn as_whole(j: Job, side: u64, at: u64, r: u64, c: u64) -> Vector {
+    let m: Block = j.now.blocks[at]
+    let o = side * 4 + c
+    if m.way == ONE || m.way == FOUR { return m.moves[o + r * 2] }
+    let (a, b) = (m.moves[o], m.moves[o + 2])
+    Vector { x: (a.x + b.x + 1) >> 1, y: (a.y + b.y + 1) >> 1 }
+}
+
+/// The movement of half `half` of block `at`. If its quarters move apart, row `r` of them counts.
+@inline(always)
+priv fn as_half(j: Job, side: u64, at: u64, half: u64, r: u64, c: u64) -> Vector {
+    j.now.blocks[at].moves[side * 4 + (if j.now.blocks[at].way == FOUR { r } else { half }) * 2 + c]
+}
+
+/// Movements around a block that count for its own, in order.
+@derive(Copy)
+priv struct Around { n: u64 = 0, v: [Vector; 3] = [STILL; 3] }
+
+@inline(always) @overflow(wrap)
+priv fn Around.add(mut a: Around, v: Vector) { a.v[a.n] = v; a.n += 1 }
+
+@inline(always)
+priv fn is_moved(j: Job, at: u64) -> bool { at != NONE && j.now.blocks[at].stored == 0 }
+
+/// What the next movement of a block probably is: for all of it, for a quarter, for one of its halves, or for one column of a half.
+@overflow(wrap)
+priv fn guess_woven(j: Job, side: u64, way: u8, q: u64) -> Vector {
+    let n = j.n
+    let a = Around {}
+    let (c, c_c): (u64, u64) = if j.x + 1 == j.film.across { (j.up_left, 1) } else { (j.up_right, 0) }
+    let o = side * 4
+    if way == ONE || way == FOUR {
+        if q == 1 || q == 3 { a.add(j.now.blocks[n].moves[o + q - 1]) } else if is_moved(j, j.left) { a.add(as_whole(j, side, j.left, q >> 1, 1)) }
+        if q < 2 {
+            if is_moved(j, j.up) { a.add(as_whole(j, side, j.up, 1, q)) }
+            if is_moved(j, c) { a.add(as_whole(j, side, c, 1, c_c)) }
+        } else { a.add(j.now.blocks[n].moves[o]); a.add(j.now.blocks[n].moves[o + 1]) }
+        return if a.n > 1 { middle_of(a.v[0], a.v[1], a.v[2]) } else { a.v[0] }
+    }
+    let half = q >> 1
+    if q & 1 == 1 { a.add(j.now.blocks[n].moves[o + q - 1]) } else if is_moved(j, j.left) { a.add(as_half(j, side, j.left, half, half, 1)) }
+    if is_moved(j, j.up) { a.add(as_half(j, side, j.up, half, 1, q & 1)) }
+    if is_moved(j, c) { a.add(as_half(j, side, c, half, 1, c_c)) }
+    // Those that lead to the same half count, or else those that lead to the other: whichever are more.
+    let others: u64 = 0
+    for i in 0..a.n { if a.v[i].y & 4 != 0 { others += 1 } }
+    if a.n == 3 && (others == 0 || others == 3) { return middle_of(a.v[0], a.v[1], a.v[2]) }
+    let want: i32 = if others * 2 > a.n { 4 } else { 0 }
+    for i in 0..a.n { if a.v[i].y & 4 == want { return a.v[i] } }
+    STILL
+}
+
+/// Reads how something moves, if that's told, and adds what was guessed.
+@overflow(wrap)
+priv fn settle_woven(mut j: Job, side: u64, way: u8, q: u64, told: bool) -> Option<Vector> {
+    let r = Read {}
+    if told { r = read_apart(mut j, false); if r.bad { return .None } }
+    let v = guess_woven(j, side, way, q)
+    .Some(Vector { x: turn_over(v.x + r.by.x, j.head.range[0]), y: turn_over(v.y + r.by.y, j.head.range[1]) })
+}
+
+/// Notes a movement: for all quarters, a half, or one quarter.
+@inline(always) @overflow(wrap)
+priv fn note_woven(mut j: Job, side: u64, way: u8, q: u64, v: Vector) {
+    let o = side * 4
+    if way == ONE { for i in o..o + 4 { j.now.blocks[j.n].moves[i] = v } }
+    else if way == HALVES { j.now.blocks[j.n].moves[o + q] = v; j.now.blocks[j.n].moves[o + q + 1] = v }
+    else { j.now.blocks[j.n].moves[o + q] = v }
+}
+
+/// Rows of colours for a movement of a half, by the last four bits of what brightness moves by.
+priv const HALF_ROWS: [i32; 16] = [0, 0, 1, 2, 4, 4, 5, 6, 2, 2, 3, 8, 6, 6, 7, 12]
+
+/// Brings what belongs to a movement: all of the block, one of its quarters, a half or a column of a half.
+@overflow(wrap)
+priv fn bring_woven(mut j: Job, side: u64, way: u8, q: u64, mix: bool) {
+    let v = j.now.blocks[j.n].moves[side * 4 + q]
+    let from = source(j, side)
+    let four = way == FOUR || way == FOUR_HALVES
+    let by_half = way == HALVES || way == FOUR_HALVES
+    let w: u64 = if four { 8 } else { 16 }
+    let h: u64 = if way == ONE { 16 } else { 8 }
+    let x = j.x * 16 + (if four { (q & 1) * 8 } else { 0 })
+    let c = Vector { x: (v.x + (if v.x & 3 == 3 { 1 } else { 0 })) >> 1, y: if by_half { (v.y >> 4) * 8 + HALF_ROWS[(v.y & 15).to_u64()] } else { (v.y + (if v.y & 3 == 3 { 1 } else { 0 })) >> 1 } }
+    let wide = j.film.across * 16
+    let y = j.y * 16 + (if by_half { q >> 1 } else if four { (q >> 1) * 8 } else { 0 })
+    let y_c = j.y * 8 + (if by_half { q >> 1 } else if four { (q >> 1) * 4 } else { 0 })
+    let s = Piece { plane: 0, x: (x * 4).to_i32() + v.x, y: (y * 4).to_i32() + v.y, w, h, to: y * wide + x, fine: true, mix }
+    let t = Piece { plane: 1, x: (x * 2).to_i32() + c.x, y: (y_c * 4).to_i32() + c.y, w: w / 2, h: h / 2, to: y_c * (wide / 2) + x / 2, mix }
+    if by_half { in_half(mut s); in_half(mut t) }
+    bring(mut j, from, s)
+    bring(mut j, from, t)
+    t.plane = 2
+    bring(mut j, from, t)
+}
+
+/// Turns a place in the picture into one in the half that its row belongs to.
+@inline(always) @overflow(wrap)
+priv fn in_half(mut s: Piece) {
+    let row = s.y >> 2
+    s.jump = 2
+    s.odd = (row & 1).to_u64()
+    s.y = row >> 1 << 2 | s.y & 3
+}
+
+/// Makes the next block of a picture of two woven halves.
+@overflow(wrap)
+priv fn block_woven(mut j: Job) -> bool {
+    let n = j.n
+    let h = j.head
+    let both = h.kind == BOTH
+    let skipped = mapped(mut j, SKIPPED)
+    let way = ONE
+    let told = false
+    let coded = false
+    if !skipped {
+        let k = code(mut j.b, j.data, if h.mixed { j.codes.ways_mixed[h.ways] } else { j.codes.ways_plain[h.ways] })
+        if k > 14 { return false }
+        if k == (if h.mixed { 14 } else { 8 }) {
+            j.now.blocks[n].stored = 63
+            j.now.blocks[n].apart = j.b.bit(j.data)
+            let pieces: u64 = 0
+            if j.b.bit(j.data) { pieces = code(mut j.b, j.data, j.codes.woven_pieces[h.pieces]) + 1; if pieces > 63 { return false } }
+            let lean = j.b.bit(j.data)
+            if !read_qp(mut j) { return false }
+            return correct(mut j, pieces, lean, false)
+        }
+        way = if k < 5 { ONE } else if k < 8 { HALVES } else if k < 11 { FOUR } else { FOUR_HALVES }
+        told = k < 3
+        let form = if k < 3 { k } else if k < 5 { k - 3 } else { (k - 5) % 3 }
+        coded = form < 2
+        j.now.blocks[n].apart = form == 1 || form == 2 && (way == HALVES || way == FOUR_HALVES)
+    }
+    j.now.blocks[n].way = way
+    // From the one before, from the one after, from both, or both as the one after moves.
+    let side: u64 = 0
+    let turns = false
+    if both {
+        if mapped(mut j, DIRECT) { side = 3 }
+        else {
+            side = if !j.b.bit(j.data) { if h.early { 0 } else { 1 } } else if j.b.bit(j.data) { 2 } else if h.early { 1 } else { 0 }
+            if way == HALVES && side < 2 { turns = j.b.bit(j.data) }
+        }
+    }
+    let pieces: u64 = 0
+    if coded { pieces = code(mut j.b, j.data, j.codes.woven_pieces[h.pieces]) + 1; if pieces > 63 { return false } }
+    if side == 3 {
+        let m: Block = j.new.blocks[n]
+        for q in 0..4u64 {
+            let from: u64 = if way == ONE { 0 } else { q & 2 }
+            let v = if m.stored >> from.to_u8() & 1 == 1 { STILL } else { m.moves[from] }
+            j.now.blocks[n].moves[q] = Vector { x: share(v.x, h.part, true), y: share(v.y, h.part, true) }
+            j.now.blocks[n].moves[q + 4] = Vector { x: share(v.x, h.part - 256, true), y: share(v.y, h.part - 256, true) }
+        }
+    } else {
+        // Which movements are told, the first one highest, and how many there are.
+        let count: u64 = (match way { ONE => 1, HALVES => 2, _ => 4 }) * (if side == 2 { 2 } else { 1 })
+        let on: u64 = if told { 1 } else { 0 }
+        if !skipped && count > 1 {
+            on = code(mut j.b, j.data, if count == 2 { j.codes.two_parts[h.twos] } else { j.codes.four_parts[h.fours] })
+            if on > 15 { return false }
+        }
+        for i in 0..count {
+            let q = if way == HALVES { (if side == 2 { i >> 1 } else { i }) * 2 } else if side == 2 { 0 } else { i }
+            let s = if side == 2 { i & 1 } else if turns { side ^ i } else { side }
+            match settle_woven(mut j, s, way, q, on >> (count - 1 - i) & 1 == 1) {
+                .Some(v) => { note_woven(mut j, s, way, q, v); if turns { note_woven(mut j, s, way, 2 - q, v) } },
+                .None => return false,
+            }
+        }
+        if both && side < 2 && !turns {
+            // Those after it also need to know how it might have moved the other way.
+            let (v, w) = (guess_woven(j, side ^ 1, HALVES, 0), guess_woven(j, side ^ 1, HALVES, 2))
+            if way == ONE { note_woven(mut j, side ^ 1, ONE, 0, v) } else { note_woven(mut j, side ^ 1, way, 0, v); note_woven(mut j, side ^ 1, way, 2, w) }
+        }
+    }
+    let step: u64 = match way { ONE => 4, HALVES => 2, _ => 1 }
+    let q: u64 = 0
+    while q < 4 {
+        let s = if turns && q == 2 { side ^ 1 } else { side }
+        if s != 1 { bring_woven(mut j, 0, way, q, false) }
+        if s != 0 { bring_woven(mut j, 1, way, q, s > 1) }
+        q += step
+    }
+    if !coded { return true }
+    if !read_qp(mut j) { return false }
+    correct(mut j, pieces, false, false)
+}
+
+/// Whether smoothing can go from block `a` to block `b`.
+@inline(always)
+priv fn joined(j: Job, a: u64, b: u64) -> bool { j.now.blocks[a].part == j.now.blocks[b].part }
+
+/// Smooths edges in a picture of two woven halves, each half for itself: first all between rows, and then all between columns.
+@overflow(wrap)
+priv fn smooth_woven(mut j: Job) {
+    let across = j.film.across
+    let q = j.head.qp
+    let wide = across * 16
+    let inner = j.head.kind == BEFORE || j.head.kind == BOTH
+    for n in 0..across * j.down {
+        let (x, y) = (n % across, n / across)
+        let m: Block = j.now.blocks[n]
+        let top = y > 0 && joined(j, n - across, n)
+        let end = y + 1 < j.down && joined(j, n, n + across)
+        let at = y * 16 * wide + x * 16
+        for i in 0..4u64 {
+            let o = at + (i & 1) * 8
+            let rows = inner && m.split[i] & 1 == 1
+            let low = i > 1
+            if m.apart {
+                let o = o + (i >> 1) * wide
+                if rows { smooth_row(mut j.now.y, o + 8 * wide, wide, 1, q) }
+                if end { smooth_row(mut j.now.y, o + 16 * wide, wide, 1, q) }
+            } else {
+                if rows && (if low { end } else { top }) { smooth_row(mut j.now.y, o + (if low { 12 } else { 4 }) * wide, wide, 2, q) }
+                if !low || end { smooth_row(mut j.now.y, o + (if low { 16 } else { 8 }) * wide, wide, 2, q) }
+            }
+        }
+        let half = wide / 2
+        let o = y * 8 * half + x * 8
+        for i in 4..6u64 {
+            if inner && m.split[i] & 1 == 1 && top && end { if i == 4 { smooth_row(mut j.now.u, o + 4 * half, half, 2, q) } else { smooth_row(mut j.now.v, o + 4 * half, half, 2, q) } }
+            if end { if i == 4 { smooth_row(mut j.now.u, o + 8 * half, half, 2, q) } else { smooth_row(mut j.now.v, o + 8 * half, half, 2, q) } }
+        }
+    }
+    for n in 0..across * j.down {
+        let (x, y) = (n % across, n / across)
+        let m: Block = j.now.blocks[n]
+        let right = x + 1 < across
+        let at = y * 16 * wide + x * 16
+        for i in 0..4u64 {
+            let c = (i & 1) * 8
+            // Rows 0, 2 and so on up to 14 or of the upper or lower eight, or the odd ones.
+            let (o, along): (u64, u64) = if m.apart { (at + (i >> 1) * wide, wide * 2) } else { (at + (i >> 1) * 8 * wide, wide) }
+            if inner && m.split[i] >= 2 { smooth_column(mut j.now.y, o + c + 4, along, m.apart, q) }
+            if i & 1 == 0 || right { smooth_column(mut j.now.y, o + c + 8, along, m.apart, q) }
+        }
+        let half = wide / 2
+        let o = y * 8 * half + x * 8
+        for i in 4..6u64 {
+            if inner && m.split[i] >= 2 { if i == 4 { smooth_column(mut j.now.u, o + 4, half, false, q) } else { smooth_column(mut j.now.v, o + 4, half, false, q) } }
+            if right { if i == 4 { smooth_column(mut j.now.u, o + 8, half, false, q) } else { smooth_column(mut j.now.v, o + 8, half, false, q) } }
+        }
+    }
+}
+
+/// Smooths eight dots along the edge above `at`, in one half or in `halves`.
+@inline(always) @overflow(wrap)
+priv fn smooth_row(mut p: [u8], at: u64, stride: u64, halves: u64, q: i32) {
+    for i in 0..halves { let o = at + i * stride; smooth_four(mut p, o, stride * 2, 1, q); smooth_four(mut p, o + 4, stride * 2, 1, q) }
+}
+
+/// Smooths eight dots down the edge before `at`: all of one half already, or every other one first.
+@inline(always) @overflow(wrap)
+priv fn smooth_column(mut p: [u8], at: u64, along: u64, apart: bool, q: i32) {
+    if apart { smooth_four(mut p, at, 1, along, q); smooth_four(mut p, at + 4 * along, 1, along, q) }
+    else { smooth_four(mut p, at, 1, along * 2, q); smooth_four(mut p, at + along, 1, along * 2, q) }
+}

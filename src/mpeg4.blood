@@ -203,7 +203,7 @@ priv fn Decoder.take_parts(mut d: Decoder, p: [u8], pictures: bool) -> bool {
     let found = false
     let at = next_mark(p, 0)
     while at + 4 <= p.len() {
-        let end = next_mark(p, at + 3)
+        let end = next_mark(p, at + 4)
         let kind = p[at + 3]
         let s: Vec<u8> = Vec.with_capacity(end - at + 16)
         s.push_bytes(p[at + 4..end])

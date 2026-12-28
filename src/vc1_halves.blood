@@ -1,0 +1,200 @@
+/// Pictures that are stored as two halves, one after the other: each can be made from two others.
+namespace angiogram.vc1
+
+/// Reads a movement in a picture of two halves. In halves that are made from two others, it also says whether it's from the less likely one.
+@overflow(wrap)
+priv fn read_apart(mut j: Job, two: bool) -> Read {
+    let h = j.head
+    let i = code(mut j.b, j.data, if two { j.codes.moves_from_two[h.moves] } else { j.codes.moves_from_one[h.moves] })
+    let r = Read {}
+    if i > 125 { r.bad = true; return r }
+    if i == (if two { 125 } else { 71 }) {
+        r.by.x = j.b.take(j.data, h.reach[0]).to_i32()
+        r.by.y = j.b.take(j.data, h.reach[1]).to_i32()
+        if two { r.other = r.by.y & 1 == 1; r.by.y = (r.by.y + 1) >> 1 }
+    } else {
+        i += 1
+        let (x, y) = (i % 9, i / 9)
+        r.by.x = apart_by(mut j, x, x + (if h.longer[0] { 1 } else { 0 }), h.longer[0])
+        if two { r.other = y & 1 == 1; y = y >> 1 }
+        // The first bit is there for all but the smallest.
+        let size = if two { if h.longer[1] { y + 1 } else { y } } else { y + (if h.longer[1] { 1 } else { 0 }) }
+        r.by.y = apart_by(mut j, y, size, h.longer[1])
+    }
+    if !h.quarters { r.by.x *= 2; r.by.y *= 2 }
+    r
+}
+
+@inline(always) @overflow(wrap)
+priv fn apart_by(mut j: Job, i: u64, size: u64, longer: bool) -> i32 {
+    if i == 0 { return 0 }
+    let x = j.b.take(j.data, size).to_i32()
+    let v = (x >> 1) + (1 << (i - 1).to_i32()) * (if longer { 2 } else { 1 }) - (if longer { 1 } else { 0 })
+    if x & 1 == 1 { -v } else { v }
+}
+
+/// How a movement from one half would be from the other: for each direction, what it's multiplied with that way, and for
+/// the way with two steps, both factors, where the first ends to the side and down, and how much more the second has.
+@derive(Copy)
+priv struct Scale { straight: i32 = 0, near: i32 = 0, far: i32 = 0, end_x: i32 = 0, end_y: i32 = 0, more_x: i32 = 0, more_y: i32 = 0, turned: bool = false }
+
+/// Works out how movements from both halves relate in this one.
+@overflow(wrap)
+priv fn set_scales(mut j: Job) {
+    let h = j.head
+    let far: [i32; 2] = [h.span, 0]
+    if h.kind == BOTH {
+        far[0] = (h.part * j.new.span) >> 8
+        far[1] = std.num.max(0, j.new.span - far[0] - 1)
+    }
+    for side in 0..2u64 {
+        let i = std.num.min(far[side], 3).to_u64()
+        if side == 1 && !h.second {
+            j.scales[1] = Scale {
+                straight: [171i32, 205, 219, 228][i], near: [384i32, 320, 299, 288][i], far: [230i32, 239, 244, 246][i],
+                end_x: [43i32, 51, 55, 57][i], end_y: [11i32, 13, 14, 14][i], more_x: [26i32, 17, 12, 10][i], more_y: [7i32, 4, 3, 3][i], turned: true,
+            }
+        } else if h.second && side == 0 {
+            j.scales[side] = Scale {
+                straight: [128i32, 64, 43, 32][i], near: [512i32, 1024, 1536, 2048][i], far: [219i32, 204, 200, 198][i],
+                end_x: [32i32, 16, 11, 8][i], end_y: [8i32, 4, 3, 2][i], more_x: [37i32, 52, 56, 58][i], more_y: [10i32, 13, 14, 15][i],
+            }
+        } else {
+            j.scales[side] = Scale {
+                straight: [128i32, 192, 213, 224][i], near: [512i32, 341, 307, 293][i], far: [219i32, 236, 242, 245][i],
+                end_x: [32i32, 48, 53, 56][i], end_y: [8i32, 12, 13, 14][i], more_x: [37i32, 20, 14, 11][i], more_y: [10i32, 5, 4, 3][i],
+            }
+        }
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn two_steps(x: i32, most: i32, s: Scale, end: i32, more: i32) -> i32 {
+    if x.abs() > most { x } else if x.abs() < end { (x * s.near) >> 8 } else if x < 0 { ((x * s.far) >> 8) - more } else { ((x * s.far) >> 8) + more }
+}
+
+/// What a movement from one half would be from the other one. `to_other` if the result is for the half that isn't like this one.
+@overflow(wrap)
+priv fn scaled(j: Job, side: u64, v: Vector, to_other: bool) -> Vector {
+    let s = j.scales[side]
+    let unit: i32 = if j.head.quarters { 0 } else { 1 }
+    let (x, y) = (v.x >> unit, v.y >> unit)
+    if to_other != s.turned { return Vector { x: ((x * s.straight) >> 8) << unit, y: ((y * s.straight) >> 8) << unit } }
+    x = two_steps(x, 255, s, s.end_x, s.more_x)
+    y = two_steps(y, 63, s, s.end_y, s.more_y)
+    let (wide, high) = (j.head.range[0], j.head.range[1] / 2)
+    let up: i32 = if to_other && j.head.odd { 1 } else { 0 }
+    Vector { x: std.num.max(-wide, std.num.min(wide - 1, x)) << unit, y: std.num.max(up - high, std.num.min(high - 1 + up, y)) << unit }
+}
+
+/// How a block of a half or a quarter of it moves, and whether that's from the other half than the one it's in.
+/// `away` says that it's from the less likely one.
+@overflow(wrap)
+priv fn settle_half(mut j: Job, side: u64, q: u64, whole: bool, by: Vector, away: bool) -> (Vector, bool) {
+    let h = j.head
+    let near = around_move(j, side, q, whole)
+    let odd_one = h.kind == BEFORE && !h.from_two
+    // What each neighbour says for the half that's alike, and for the other.
+    let same: [Vector; 3] = [STILL; 3]
+    let other: [Vector; 3] = [STILL; 3]
+    let (n, alike): (u64, u64) = (0, 0)
+    let last: u64 = 0
+    for i in 0..3u64 {
+        if !near[i].here || near[i].stored { continue }
+        n += 1
+        last = i
+        let v = near[i].v
+        if odd_one { same[i] = v; other[i] = v }
+        else if near[i].other { other[i] = v; same[i] = scaled(j, side, v, false) }
+        else { alike += 1; same[i] = v; other[i] = scaled(j, side, v, true) }
+    }
+    let from_other = if odd_one { !h.from_far } else { (alike * 2 <= n) != away }
+    let from = if from_other { other } else { same }
+    let v = if n > 1 { middle_of(from[0], from[1], from[2]) } else { from[last] }
+    if h.kind == BEFORE && near[0].here && near[2].here && !near[0].stored && !near[2].stored && (distance(v, from[0]) > 32 || distance(v, from[2]) > 32) {
+        v = if j.b.bit(j.data) { from[0] } else { from[2] }
+    }
+    // In halves, limits count in the picture's own steps, so those of half a dot reach twice as far.
+    let unit: i32 = if h.quarters { 0 } else { 1 }
+    let high = (if odd_one { h.range[1] } else { h.range[1] / 2 }) << unit
+    let up: i32 = if from_other && h.odd { 1 << unit } else { 0 }
+    (Vector { x: turn_over(v.x + by.x, h.range[0] << unit), y: turn_over(v.y + by.y - up, high) + up }, from_other)
+}
+
+/// Notes how a quarter or all of a block moves.
+@inline(always) @overflow(wrap)
+priv fn note(mut j: Job, side: u64, q: u64, whole: bool, v: Vector, other: bool) {
+    let n = j.n
+    if whole {
+        for i in side * 4..side * 4 + 4 { j.now.blocks[n].moves[i] = v }
+        if other { j.now.blocks[n].other = j.now.blocks[n].other | 15 << (side * 4).to_u16() }
+    } else {
+        j.now.blocks[n].moves[side * 4 + q] = v
+        if other { j.now.blocks[n].other = j.now.blocks[n].other | 1 << (side * 4 + q).to_u16() }
+    }
+}
+
+/// Makes the next block of a half with movements.
+@overflow(wrap)
+priv fn block_half(mut j: Job) -> bool {
+    let n = j.n
+    let h = j.head
+    let kind = code(mut j.b, j.data, if h.mixed { j.codes.kinds_mixed[h.ways] } else { j.codes.kinds_plain[h.ways] })
+    if kind > 7 { return false }
+    let pieces: u64 = 0
+    if kind < 2 {
+        j.now.blocks[n].stored = 63
+        if !read_qp(mut j) { return false }
+        let lean = j.b.bit(j.data)
+        if kind == 1 { pieces = code(mut j.b, j.data, j.codes.woven_pieces[h.pieces]) + 1; if pieces > 63 { return false } }
+        return correct(mut j, pieces, lean, false)
+    }
+    let two = h.kind == BOTH || h.from_two
+    let four = kind > 5
+    let side: u64 = 0
+    let more = false
+    let direct = false
+    if h.kind == BOTH && !mapped(mut j, FORWARD) {
+        side = 1
+        if !four && j.b.bit(j.data) { side = 2; if j.b.bit(j.data) { more = j.b.bit(j.data) } else { direct = true } }
+    }
+    if four {
+        j.now.blocks[n].way = FOUR
+        let c = code(mut j.b, j.data, j.codes.four_parts[h.fours])
+        if c > 15 { return false }
+        for q in 0..4u64 {
+            let r = Read {}
+            if c >> (3 - q) & 1 == 1 { r = read_apart(mut j, two); if r.bad { return false } }
+            let (v, other) = settle_half(mut j, side, q, false, r.by, r.other)
+            note(mut j, side, q, false, v, other)
+        }
+        bring_four(mut j, side, false)
+    } else if direct {
+        let (v, other) = on_the_whole(j.new.blocks[n], 0)
+        let (part, fine) = (h.part, h.quarters)
+        note(mut j, 0, 0, true, Vector { x: share(v.x, part, fine), y: share(v.y, part, fine) }, other)
+        note(mut j, 1, 0, true, Vector { x: share(v.x, part - 256, fine), y: share(v.y, part - 256, fine) }, other)
+    } else {
+        let r = Read {}
+        let s = Read {}
+        if kind & 1 == 1 { r = read_apart(mut j, two); if r.bad { return false } }
+        if more { s = read_apart(mut j, two); if s.bad { return false } }
+        let first = side & 1
+        let (v, other) = settle_half(mut j, first, 0, true, r.by, r.other)
+        note(mut j, first, 0, true, v, other)
+        if side == 2 { let (v, other) = settle_half(mut j, 1, 0, true, s.by, s.other); note(mut j, 1, 0, true, v, other) }
+    }
+    if !four {
+        if side != 1 { bring_one(mut j, 0, j.now.blocks[n].moves[0], false) }
+        if side != 0 { bring_one(mut j, 1, j.now.blocks[n].moves[4], side == 2) }
+    }
+    if h.kind == BOTH && side < 2 {
+        // Those after it also need to know how it might have moved the other way.
+        let (v, other) = settle_half(mut j, side ^ 1, 0, true, STILL, false)
+        note(mut j, side ^ 1, 0, true, v, other)
+    }
+    if kind < 4 || kind == 6 { return true }
+    pieces = code(mut j.b, j.data, j.codes.woven_pieces[h.pieces]) + 1
+    if pieces > 63 || !read_qp(mut j) { return false }
+    correct(mut j, pieces, false, false)
+}

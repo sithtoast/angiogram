@@ -1,4 +1,4 @@
-/// Turns MPEG-2, MPEG-4, H.264 or HEVC into pictures: with the video chip of a Mac, with macOS's own decoders, or with those here.
+/// Turns MPEG-2, MPEG-4, VC-1, H.264 or HEVC into pictures: with the video chip of a Mac, with macOS's own decoders, or with those here.
 namespace angiogram
 
 /// How many pictures can wait to be taken.
@@ -55,22 +55,25 @@ pub linear struct Decoder {
     priv own: Vec<angiogram.h264.Decoder>,
     /// The MPEG-4 decoder here, which macOS never does.
     priv mpeg4: Vec<angiogram.mpeg4.Decoder>,
+    /// The VC-1 decoder here, for the same reason.
+    priv vc1: Vec<angiogram.vc1.Decoder>,
     /// The last picture that was taken: its turn, and when it's shown.
     priv given: (u64, i64),
 }
 
 /// With `chip: false`, the processor does all of it. That takes more power but hides most damage, where the chip leaves out all pictures up to the next keyframe.
 ///
-/// H.264 is then decoded here, without macOS. So is interlaced H.264 in any case, which the chip can't do, and all MPEG-4.
+/// H.264 is then decoded here, without macOS. So is interlaced H.264 in any case, which the chip can't do, and all MPEG-4 and VC-1.
 pub fn open_decoder(codec: Codec, chip: bool = true) -> Decoder needs { Mac } fails { Error } {
     let queue: u64 = 0
     if std.os.target() is .MacOs {
         let made = Mac.queue(0, 16, mut queue)
         if made != 0 { fail Error { what: "macOS didn't make a queue", code: made } }
-    } else if codec != .H264 && codec != .Mpeg4 { fail Error { what: "without macOS, only H.264 and MPEG-4 can be decoded so far" } }
+    } else if codec != .H264 && codec != .Mpeg4 && codec != .Vc1 { fail Error { what: "without macOS, only H.264, MPEG-4 and VC-1 can be decoded so far" } }
     Decoder {
         session: 0, format: 0, queue, headers: Headers { codec, sets: [] }, chip, dot: (1, 1), held: [],
-        waiting: true, floor: std.i64.MIN, safe: std.i64.MIN, turn: 0, skipped: 0, damaged: 0, broken: false, worked: false, own: [], mpeg4: if codec == .Mpeg4 { [angiogram.mpeg4.decoder()] } else { [] }, given: (0, std.i64.MIN),
+        waiting: true, floor: std.i64.MIN, safe: std.i64.MIN, turn: 0, skipped: 0, damaged: 0, broken: false, worked: false, own: [], mpeg4: if codec == .Mpeg4 { [angiogram.mpeg4.decoder()] } else { [] },
+        vc1: if codec == .Vc1 { [angiogram.vc1.decoder()] } else { [] }, given: (0, std.i64.MIN),
     }
 }
 
@@ -82,6 +85,7 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
     if d.held.len() >= MOST_PICTURES { fail Error { what: "take the finished pictures before more are pushed" } }
     let p = read_piece(mut d.headers, data)
     if p.changed { d.new_format()? }
+    if !d.vc1.is_empty() { let k = d.vc1[0].kind_of(data); p.picture = k.picture; p.key = k.key }
     // More than a second back: the source began again.
     if decode_at + TICKS < d.safe {
         d.turn += 1
@@ -89,15 +93,16 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
         d.waiting = true
     }
     if decode_at > d.safe { d.safe = decode_at }
-    if !p.picture { if !d.mpeg4.is_empty() { d.mpeg4[0].header(data) }; return }
+    if !p.picture { if !d.mpeg4.is_empty() { d.mpeg4[0].header(data) } else if !d.vc1.is_empty() { d.vc1[0].header(data) }; return }
     if d.broken && p.key {
         d.end_session()
         d.start_session()?
     }
     if d.waiting {
-        if !p.key || d.session == 0 && d.own.is_empty() && d.mpeg4.is_empty() { d.skipped += 1; return }
+        if !p.key || d.session == 0 && d.own.is_empty() && d.mpeg4.is_empty() && d.vc1.is_empty() { d.skipped += 1; return }
         if !d.own.is_empty() { d.own[0].reset() }
         if !d.mpeg4.is_empty() { d.mpeg4[0].reset() }
+        if !d.vc1.is_empty() { d.vc1[0].reset() }
         d.waiting = false
         d.floor = at
     }
@@ -105,6 +110,7 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
     if at < d.floor { d.skipped += 1; return }
     if !d.own.is_empty() { d.decode_here(p.body, at); return }
     if !d.mpeg4.is_empty() { d.decode_mpeg4(p.body, at)?; return }
+    if !d.vc1.is_empty() { d.decode_vc1(p.body, at)?; return }
     d.decode(p.body)?
     if std.os.target() is .MacOs { d.collect(at) }
 }
@@ -171,6 +177,22 @@ priv fn Decoder.decode_mpeg4(mut d: Decoder, body: [u8], at: i64) fails { Error 
     // An empty packet says that the last picture is still shown.
     if !made { return }
     let .Some(s) = d.mpeg4[0].picture_nv12(mut pixels) else { return }
+    d.worked = true
+    let (dot_w, dot_h) = (s.wide.to_u64(), s.high.to_u64())
+    let picture = Picture { pixels: move pixels, width: s.w, height: s.h, at, interlaced: l.interlaced, top_first: s.top_first, dot_w, dot_h }
+    d.hold(Held { turn: d.turn, at, raw: 0, made: .Some(move picture), interlaced: l.interlaced, top_first: s.top_first, dot_w, dot_h })
+}
+
+/// Has the VC-1 decoder here decode `body`.
+priv fn Decoder.decode_vc1(mut d: Decoder, body: [u8], at: i64) fails { Error } {
+    let made = d.vc1[0].decode(body, 0)
+    if d.vc1[0].damaged { d.damaged += 1 }
+    let look = d.vc1[0].look()
+    if look is .None && !d.vc1[0].refused.is_empty() { fail Error { what: "it has ${d.vc1[0].refused}, which can't be decoded" } }
+    let .Some(l) = look else { d.damaged += 1; return }
+    if !made { return }
+    let pixels = std.bytes.Bytes.new()
+    let .Some(s) = d.vc1[0].picture_nv12(mut pixels) else { return }
     d.worked = true
     let (dot_w, dot_h) = (s.wide.to_u64(), s.high.to_u64())
     let picture = Picture { pixels: move pixels, width: s.w, height: s.h, at, interlaced: l.interlaced, top_first: s.top_first, dot_w, dot_h }

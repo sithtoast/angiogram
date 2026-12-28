@@ -50,6 +50,15 @@ made_up() {
         [ "$(wc -l <"$work/made.ours")" -ge 24 ] && diff "$work/made.ours" "$work/made.theirs" || { echo "$seed: $(cat "$work/made.what")"; return 1; }
     done
 }
+# vc1: the same for VC-1, which no encoder here makes. test/vc1 has made-up streams with every kind of block at random.
+# FFmpeg doesn't keep to the standard with some settings, so they aren't in those: see the README.
+vc1() {
+    for f in "$root"/test/vc1/*.vc1; do
+        "$work/decode" <"$f" 2>/dev/null | ffmpeg -v error -i - -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/vc1.ours"
+        ffmpeg -v error -i "$f" -pix_fmt yuv420p -fps_mode passthrough -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/vc1.theirs"
+        [ "$(wc -l <"$work/vc1.ours")" -eq 6 ] && diff "$work/vc1.ours" "$work/vc1.theirs" || { echo "$f"; return 1; }
+    done
+}
 # close LEAST ...: where decoders may round differently, it's enough to be close. LEAST is for the colours, in dB.
 close() {
     least=$1; shift; decoded "$@" || return 1; name=$1
@@ -83,6 +92,7 @@ if command -v ffmpeg >/dev/null; then
     # With pictures between two others, FFmpeg forgets how some halves moved.
     try "interlaced MPEG-4 is the same" mpeg4 fields4 "mandelbrot=size=720x576:rate=50,interlace" -flags +ildct+ilme+mv4+qpel -mbd rd -q:v 3 &
     try "made-up MPEG-4 is the same" made_up &
+    try "made-up VC-1 is the same" vc1 &
     wait
     try "encoded H.264 decodes" encoded h264 bt709 1920x1080
     try "encoded HEVC decodes" encoded hevc bt709 1280x720
