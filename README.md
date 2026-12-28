@@ -90,7 +90,7 @@ It makes the very same pictures as FFmpeg with `-flags bitexact -idct simple`, b
 
 ### VC-1
 
-`.Vc1` is for the Advanced Profile of VC-1, as on Blu-ray and HD DVD discs. Files often call it `WVC1`. It does all of that profile: whole pictures, two halves woven together or one after the other, pictures between two others, fades, and slices. What a file says before the first picture has to be in front of the first packet, with its marks. The mark in front of a picture can be missing, as in most MKV files.
+`.Vc1` is for the Advanced Profile of VC-1, as on Blu-ray and HD DVD discs. Files often call it `WVC1`. It does all of that profile: whole pictures, two halves woven together or one after the other, pictures between two others, fades, and slices. What a file says before the first picture has to be in front of the first packet, with its marks. The mark in front of a picture can be missing, as in most MKV files, but not where you put headers in front of it: add `00 00 01 0D` between them then.
 
 It makes the very same pictures as FFmpeg with the standard's sample streams that were tried, and with thousands of made-up streams. FFmpeg 9.0.2 doesn't keep to the standard in a few places, and there the pictures differ:
 
