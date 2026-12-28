@@ -1,0 +1,224 @@
+/// Bringing blocks from other pictures.
+namespace angiogram.mpeg4
+
+/// Where the first dot is in `room`, which has rows of 32: there's space for some more all around.
+priv const ROOM: u64 = 132
+
+/// A piece to bring: which plane, from where in whole dots, how big, where to, and for halves the first row and how many rows to go.
+@derive(Copy)
+priv struct Piece { plane: u64, x: i64, y: i64, w: u64, h: u64, to: u64, odd: bool = false, jump: u64 = 1 }
+
+/// Copies dots, and one more to the right and below, into `room`. Beyond the edges, the last ones go on:
+/// for halves that's the last row of all too, as encoders have it.
+@overflow(wrap)
+priv fn fetch(p: [u8], stride: u64, down: u64, s: Piece, mut room: [u8; 1024]) {
+    let high = (down / s.jump).to_i64()
+    let wide = stride.to_i64()
+    let first: u64 = if s.odd { stride } else { 0 }
+    let step = stride * s.jump
+    let (w, h) = (s.w + 1, s.h + 1)
+    if s.x >= 0 && s.y >= 0 && s.x + w.to_i64() <= wide && s.y + h.to_i64() <= high {
+        let o = first + s.y.to_u64() * step + s.x.to_u64()
+        for r in 0..h {
+            std.simd.u8x16.store(std.simd.u8x16.load(p, o), mut room, ROOM + r * 32)
+            room[ROOM + r * 32 + s.w] = p[o + s.w]
+            o += step
+        }
+        return
+    }
+    for r in 0..h {
+        let line = (s.y + r.to_i64()) * s.jump.to_i64() + (if s.odd { 1 } else { 0 })
+        let row = std.num.max(0, std.num.min(down.to_i64() - 1, line)).to_u64() * stride
+        for c in 0..w { room[ROOM + r * 32 + c] = p[row + std.num.max(0, std.num.min(wide - 1, s.x + c.to_i64())).to_u64()] }
+    }
+}
+
+/// The middle of two, with halves up or down.
+@inline(always) @overflow(wrap)
+priv fn mean(a: simd<u8, 16>, b: simd<u8, 16>, down: bool) -> simd<u8, 16> {
+    let half: simd<u8, 16> = ((a ^ b) >> std.simd.u8x16.splat(1)) & std.simd.u8x16.splat(127)
+    if down { (a & b) + half } else { (a | b) - half }
+}
+
+@inline(always)
+priv fn wide(p: [u8], at: u64) -> simd<i16, 16> { std.simd.i16x16.widen_u8(std.simd.u8x16.load(p, at)) }
+
+/// Moves what's in `room` by halves of a dot.
+@overflow(wrap)
+priv fn by_halves(room: [u8; 1024], mut out: [u8; 1024], h: u64, x: bool, y: bool, down: bool) {
+    let two: simd<i16, 16> = std.simd.i16x16.splat(2)
+    let round: simd<i16, 16> = std.simd.i16x16.splat(if down { 1 } else { 2 })
+    for r in 0..h {
+        let o = ROOM + r * 32
+        let a: simd<u8, 16> = std.simd.u8x16.load(room, o)
+        let v: simd<u8, 16> = if x && y { angiogram.dots.narrow((wide(room, o) + wide(room, o + 1) + wide(room, o + 32) + wide(room, o + 33) + round) >> two) }
+            else if x { mean(a, std.simd.u8x16.load(room, o + 1), down) }
+            else if y { mean(a, std.simd.u8x16.load(room, o + 32), down) } else { a }
+        std.simd.u8x16.store(v, mut out, r * 32)
+    }
+}
+
+/// What's between two dots, from four on each side.
+@inline(always) @overflow(wrap)
+priv fn between(p: [u8], at: u64, step: u64, round: i16) -> simd<u8, 16> {
+    let a: simd<i16, 16> = wide(p, at) + wide(p, at + step)
+    let b: simd<i16, 16> = wide(p, at - step) + wide(p, at + 2 * step)
+    let c: simd<i16, 16> = wide(p, at - 2 * step) + wide(p, at + 3 * step)
+    let d: simd<i16, 16> = wide(p, at - 3 * step) + wide(p, at + 4 * step)
+    angiogram.dots.narrow((a * std.simd.i16x16.splat(20) - b * std.simd.i16x16.splat(6) + c * std.simd.i16x16.splat(3) - d + std.simd.i16x16.splat(round)) >> std.simd.i16x16.splat(5))
+}
+
+/// Moves what's in `room` by quarters of a dot: first to the side, and then down. What's outside the piece is its mirror image.
+@overflow(wrap)
+priv fn by_quarters(mut room: [u8; 1024], mut out: [u8; 1024], w: u64, h: u64, x: u64, y: u64, down: bool) {
+    let round: i16 = if down { 15 } else { 16 }
+    if x != 0 {
+        for r in 0..(if y != 0 { h + 1 } else { h }) {
+            let o = ROOM + r * 32
+            for k in 0..3u64 { room[o - 1 - k] = room[o + k]; room[o + w + 1 + k] = room[o + w - k] }
+            let v: simd<u8, 16> = between(room, o, 1, round)
+            if x == 1 { v = mean(v, std.simd.u8x16.load(room, o), down) } else if x == 3 { v = mean(v, std.simd.u8x16.load(room, o + 1), down) }
+            std.simd.u8x16.store(v, mut room, o)
+        }
+    }
+    if y == 0 { for r in 0..h { std.simd.u8x16.store(std.simd.u8x16.load(room, ROOM + r * 32), mut out, r * 32) }; return }
+    for k in 0..3u64 {
+        std.simd.u8x16.store(std.simd.u8x16.load(room, ROOM + k * 32), mut room, ROOM - (k + 1) * 32)
+        std.simd.u8x16.store(std.simd.u8x16.load(room, ROOM + (h - k) * 32), mut room, ROOM + (h + 1 + k) * 32)
+    }
+    for r in 0..h {
+        let o = ROOM + r * 32
+        let v: simd<u8, 16> = between(room, o, 32, round)
+        if y == 1 { v = mean(v, std.simd.u8x16.load(room, o), down) } else if y == 3 { v = mean(v, std.simd.u8x16.load(room, o + 32), down) }
+        std.simd.u8x16.store(v, mut out, r * 32)
+    }
+}
+
+/// Puts a piece where it belongs, or the middle of it and what's there.
+@overflow(wrap)
+priv fn put(from: [u8; 1024], mut to: [u8], at: u64, stride: u64, w: u64, h: u64, mix: bool) {
+    for r in 0..h {
+        let v: simd<u8, 16> = std.simd.u8x16.load(from, r * 32)
+        let o = at + r * stride
+        if mix { v = angiogram.dots.between(v, std.simd.u8x16.load(to, o)) }
+        angiogram.dots.save(mut to, o, v, w)
+    }
+}
+
+/// Brings a piece from the picture on `side`: 0 for the one before, and 1 for the one after.
+priv fn bring(mut j: Job, side: u64, s: Piece, x: u64, y: u64, quarters: bool, mix: bool) {
+    let far = j.head.kind == BOTH && side == 0
+    let size: u64 = if s.plane == 0 { 16 } else { 8 }
+    let stride = j.film.across * size
+    let down = j.film.down * size
+    match s.plane {
+        0 => if far { fetch(j.old.y, stride, down, s, mut j.room) } else { fetch(j.new.y, stride, down, s, mut j.room) },
+        1 => if far { fetch(j.old.u, stride, down, s, mut j.room) } else { fetch(j.new.u, stride, down, s, mut j.room) },
+        _ => if far { fetch(j.old.v, stride, down, s, mut j.room) } else { fetch(j.new.v, stride, down, s, mut j.room) },
+    }
+    let lower = j.head.down == 1
+    if quarters { by_quarters(mut j.room, mut j.guess, s.w, s.h, x, y, lower) } else { by_halves(j.room, mut j.guess, s.h, x != 0, y != 0, lower) }
+    match s.plane {
+        0 => put(j.guess, mut j.now.y, s.to, stride * s.jump, s.w, s.h, mix),
+        1 => put(j.guess, mut j.now.u, s.to, stride * s.jump, s.w, s.h, mix),
+        _ => put(j.guess, mut j.now.v, s.to, stride * s.jump, s.w, s.h, mix),
+    }
+}
+
+/// Brings brightness that moves by `v`.
+@overflow(wrap)
+priv fn bring_bright(mut j: Job, side: u64, s: Piece, v: Vector, mix: bool) {
+    let s = s
+    let down: i32 = if j.film.quarters { 2 } else { 1 }
+    let part: i32 = (1 << down) - 1
+    s.x += (v.x >> down).to_i64()
+    s.y += (v.y >> down).to_i64()
+    bring(mut j, side, s, (v.x & part).to_u64(), (v.y & part).to_u64(), j.film.quarters, mix)
+}
+
+/// Brings both colours, which move by `v` in halves of a dot.
+@overflow(wrap)
+priv fn bring_colours(mut j: Job, side: u64, v: Vector, half: Option<(u64, bool)>, mix: bool) {
+    let stride = j.film.across * 8
+    let s = Piece { plane: 1, x: (j.x * 8).to_i64() + (v.x >> 1).to_i64(), y: (j.y * 8).to_i64(), w: 8, h: 8, to: j.y * 8 * stride + j.x * 8 }
+    if half is .Some(p) { s.y = (j.y * 4).to_i64(); s.h = 4; s.to += p.0 * stride; s.odd = p.1; s.jump = 2 }
+    s.y += (v.y >> 1).to_i64()
+    for plane in 1..3u64 { s.plane = plane; bring(mut j, side, s, (v.x & 1).to_u64(), (v.y & 1).to_u64(), false, mix) }
+}
+
+/// Brings a block that moves as a whole.
+@overflow(wrap)
+priv fn bring_one(mut j: Job, side: u64, v: Vector, mix: bool) {
+    let stride = j.film.across * 16
+    bring_bright(mut j, side, Piece { plane: 0, x: (j.x * 16).to_i64(), y: (j.y * 16).to_i64(), w: 16, h: 16, to: j.y * 16 * stride + j.x * 16 }, v, mix)
+    let c = if j.film.quarters { Vector { x: v.x / 2, y: v.y / 2 } } else { v }
+    bring_colours(mut j, side, Vector { x: (c.x >> 1) | (c.x & 1), y: (c.y >> 1) | (c.y & 1) }, .None, mix)
+}
+
+/// Brings a block whose quarters move apart.
+@overflow(wrap)
+priv fn bring_four(mut j: Job, side: u64, m: [Vector; 4], mix: bool) {
+    let stride = j.film.across * 16
+    let sum = STILL
+    for q in 0..4u64 {
+        let (x, y) = (j.x * 16 + (q & 1) * 8, j.y * 16 + (q >> 1) * 8)
+        bring_bright(mut j, side, Piece { plane: 0, x: x.to_i64(), y: y.to_i64(), w: 8, h: 8, to: y * stride + x }, m[q], mix)
+        if j.film.quarters { sum.x += m[q].x / 2; sum.y += m[q].y / 2 } else { sum.x += m[q].x; sum.y += m[q].y }
+    }
+    bring_colours(mut j, side, Vector { x: (sum.x >> 4) * 2 + ROUND[(sum.x & 15).to_u64()], y: (sum.y >> 4) * 2 + ROUND[(sum.y & 15).to_u64()] }, .None, mix)
+}
+
+/// Brings a block whose even and odd rows move apart, each from the even or the odd rows.
+@overflow(wrap)
+priv fn bring_halves(mut j: Job, side: u64, m: [Vector; 2], odd: [bool; 2], mix: bool) {
+    let stride = j.film.across * 16
+    for i in 0..2u64 {
+        let v = m[i]
+        let s = Piece { plane: 0, x: (j.x * 16).to_i64(), y: (j.y * 8).to_i64(), w: 16, h: 8, to: (j.y * 16 + i) * stride + j.x * 16, odd: odd[i], jump: 2 }
+        if j.film.quarters {
+            s.w = 8
+            bring_bright(mut j, side, s, v, mix)
+            s.x += 8
+            s.to += 8
+        }
+        bring_bright(mut j, side, s, v, mix)
+        let c = if j.film.quarters { Vector { x: v.x / 2, y: v.y >> 1 } } else { v }
+        bring_colours(mut j, side, Vector { x: (c.x >> 1) | (c.x & 1), y: (c.y >> 1) | (c.y & 1) }, .Some((i, odd[i])), mix)
+    }
+}
+
+/// How far something got at `part` of the `whole` way, and how far it still has to go, given its movement, and by how much that's off.
+@overflow(wrap)
+priv fn along(m: Vector, off: Vector, part: i64, whole: i64) -> (Vector, Vector) {
+    let there = share(m.x, off.x, part, whole)
+    let down = share(m.y, off.y, part, whole)
+    (Vector { x: there.0, y: down.0 }, Vector { x: there.1, y: down.1 })
+}
+@inline(always) @overflow(wrap)
+priv fn share(m: i32, off: i32, part: i64, whole: i64) -> (i32, i32) {
+    let there = (m.to_i64() * part / whole).to_i32() + off
+    (there, if off != 0 { there - m } else { (m.to_i64() * (part - whole) / whole).to_i32() })
+}
+
+/// Brings a block from both sides, on the way that the one at its place takes to the next picture.
+priv fn bring_direct(mut j: Job, there: Move, off: Vector) {
+    let h = j.head
+    if there.kind == HALVES {
+        let (a, b): ([Vector; 2], [Vector; 2]) = ([STILL; 2], [STILL; 2])
+        for i in 0..2u64 {
+            // Each half has its own moment.
+            let from: i64 = if there.odd[i] { 1 } else { 0 }
+            let late: i64 = if h.top_first { i.to_i64() - from } else { from - i.to_i64() }
+            let (x, y) = along(there.halves[i], off, h.part_half + late, std.num.max(1, h.whole_half + late))
+            a[i] = x
+            b[i] = y
+        }
+        bring_halves(mut j, 0, a, there.odd, false)
+        bring_halves(mut j, 1, b, [false, true], true)
+        return
+    }
+    let (a, b): ([Vector; 4], [Vector; 4]) = ([STILL; 4], [STILL; 4])
+    for q in 0..4u64 { let (x, y) = along(there.moves[q], off, h.part, h.whole); a[q] = x; b[q] = y }
+    if there.kind == FOUR || j.film.quarters { bring_four(mut j, 0, a, false); bring_four(mut j, 1, b, true) }
+    else { bring_one(mut j, 0, a[0], false); bring_one(mut j, 1, b[0], true) }
+}

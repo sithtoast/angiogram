@@ -75,7 +75,7 @@ priv const ROUND: u64 = 512
 pub fn open_encoder(options: Options) -> Encoder needs { Mac } fails { Error } {
     if !(std.os.target() is .MacOs) { fail Error { what: "encoding only works on macOS so far" } }
     let Options { width: w, height: h, .. } = options
-    if options.codec == .Mpeg2 { fail Error { what: "there's no encoder for MPEG-2" } }
+    if options.codec == .Mpeg2 || options.codec == .Mpeg4 { fail Error { what: "there's no encoder for MPEG-2 or MPEG-4" } }
     if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || w > 16384 || h > 16384 { fail Error { what: "the width and height must be even, and not 0" } }
     if options.dot_w != options.dot_h && options.codec != .H264 { fail Error { what: "dots that aren't square only work with H.264" } }
     if options.bitrate == 0 || options.rate == 0 || options.key_seconds == 0 || options.dot_w == 0 || options.dot_h == 0 { fail Error { what: "the bitrate, rate, key_seconds and dot can't be 0" } }

@@ -50,6 +50,7 @@ priv fn check_all(codec: Codec, samples: Vec<Sample>, w: u64, h: u64) needs { Ma
 
 test "MPEG-2 comes out in the order it's shown" { provide { Mac } { check_all(.Mpeg2, mpeg2_samples(), 96, 64)? } }
 test "H.264 comes out in the order it's shown" { provide { Mac } { check_all(.H264, h264_samples(), 192, 128)? } }
+test "MPEG-4 comes out in the order it's shown" { provide { Mac } { check_all(.Mpeg4, mpeg4_samples(), 96, 64)? } }
 test "HEVC comes out in the order it's shown" { provide { Mac } { check_all(.Hevc, hevc_samples(), 320, 192)? } }
 
 test "interlaced H.264 is known as such" {
@@ -74,8 +75,8 @@ test "without reordering, a picture is there right after its push" {
 
 test "someone who joins midway begins at the next keyframe" {
     provide { Mac } {
-        for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc] {
-            let samples = match codec { .Mpeg2 => mpeg2_samples(), .H264 => h264_samples(), .Hevc => hevc_samples() }
+        for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc, Codec.Mpeg4] {
+            let samples = match codec { .Mpeg2 => mpeg2_samples(), .H264 => h264_samples(), .Hevc => hevc_samples(), .Mpeg4 => mpeg4_samples() }
             let count = samples.len()
             let d = open_decoder(codec)?
             defer d.close()
@@ -116,8 +117,8 @@ test "the size can change on the way" {
 
 test "damaged data doesn't end it" {
     provide { Mac } {
-        for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc] {
-            let samples = match codec { .Mpeg2 => mpeg2_samples(), .H264 => h264_samples(), .Hevc => hevc_samples() }
+        for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc, Codec.Mpeg4] {
+            let samples = match codec { .Mpeg2 => mpeg2_samples(), .H264 => h264_samples(), .Hevc => hevc_samples(), .Mpeg4 => mpeg4_samples() }
             let d = open_decoder(codec)?
             defer d.close()
             let r: u64 = 12345

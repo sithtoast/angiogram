@@ -1,0 +1,140 @@
+/// Pictures that move as a whole: up to three of their corners say where it goes (GMC).
+namespace angiogram.mpeg4
+
+/// Where the dots come from: `(from + right * x + below * y) >> shift` in parts of a dot, for x and then for y.
+/// The colours have `from_colour`, and 2 more bits.
+@derive(Copy)
+priv struct Pan {
+    from: [i64; 2] = [0; 2],
+    from_colour: [i64; 2] = [0; 2],
+    right: [i64; 2] = [0; 2],
+    below: [i64; 2] = [0; 2],
+    shift: i64 = 0,
+}
+
+priv fn read_pan(d: [u8], mut b: angiogram.h264.Bits, f: Film) -> Pan {
+    let moves: [i64; 6] = [0; 6]
+    for i in 0..f.points * 2 {
+        let size: u64 = 99
+        let x = (b.peek(d) >> 20).to_u64()
+        for k in 0..15u64 { let len = PANS[k * 2 + 1].to_u64(); if x >> (12 - len) == PANS[k * 2].to_u64() { size = k; b.at += len; break } }
+        if size == 99 { b.at = b.end + 1; return Pan {} }
+        if size > 0 {
+            let v = b.take(d, size).to_i64()
+            moves[i] = if v >> (size - 1).to_i64() == 0 { v - (1 << size.to_i64()) + 1 } else { v }
+        }
+        // Always a 1.
+        b.at += 1
+    }
+    pan(f, moves)
+}
+
+/// How many times 2 has to be doubled to get at least `x`.
+priv fn doubled(x: i64) -> i64 { let n: i64 = 0; while (1i64 << n) < x { n += 1 }; n }
+
+/// Works out the pan from how its corners move, as part 7.8 of the standard says.
+priv fn pan(f: Film, m: [i64; 6]) -> Pan {
+    let (w, h) = (f.w.to_i64(), f.h.to_i64())
+    // Parts of a dot, and sixteenths in each.
+    let parts = 2i64 << f.fine.to_i64()
+    let each = 16 / parts
+    let half = parts / 2
+    let a: [i64; 2] = [half * m[0], half * m[1]]
+    let p = Pan { from: a, from_colour: [(a[0] >> 1) | (a[0] & 1), (a[1] >> 1) | (a[1] & 1)], right: [parts, 0], below: [0, parts] }
+    if f.points < 2 { p.from_colour = [p.from_colour[0] * 4, p.from_colour[1] * 4]; return p }
+    let fine = 3 - f.fine.to_i64()
+    let wide = doubled(w)
+    let w2 = 1i64 << wide
+    let b: [i64; 2] = [half * (2 * w + m[0] + m[2]), half * (m[1] + m[3])]
+    let far: [i64; 2] = [
+        16 * w2 + part_of((w - w2) * each * a[0] + w2 * (each * b[0] - 16 * w), w),
+        part_of((w - w2) * each * a[1] + w2 * each * b[1], w)]
+    let right: [i64; 2] = [far[0] - each * a[0], far[1] - each * a[1]]
+    // With two corners, it turns and grows. With three, it can lean too.
+    let below: [i64; 2] = [-right[1], right[0]]
+    let up = wide
+    if f.points == 3 {
+        let high = doubled(h)
+        let h2 = 1i64 << high
+        let least = std.num.min(wide, high)
+        let c: [i64; 2] = [half * (m[0] + m[4]), half * (2 * h + m[1] + m[5])]
+        let low: [i64; 2] = [
+            part_of((h - h2) * each * a[0] + h2 * each * c[0], h),
+            16 * h2 + part_of((h - h2) * each * a[1] + h2 * (each * c[1] - 16 * h), h)]
+        let (w3, h3) = (w2 >> least, h2 >> least)
+        below = [(low[0] - each * a[0]) * w3, (low[1] - each * a[1]) * w3]
+        right = [right[0] * h3, right[1] * h3]
+        up = wide + high - least
+    }
+    p.right = right
+    p.below = below
+    p.shift = up + fine
+    for i in 0..2u64 {
+        p.from[i] = (a[i] << p.shift) + (1i64 << (p.shift - 1))
+        p.from_colour[i] = right[i] + below[i] + (2i64 << up) * each * a[i] - (16i64 << up) + (1i64 << (p.shift + 1))
+    }
+    p
+}
+
+/// To the nearest, and halves away from 0.
+@overflow(wrap)
+priv fn down_by(x: i64, n: i64) -> i64 { if n == 0 { return x }; let half = 1i64 << (n - 1); if x > 0 { (x + half) >> n } else { (x + half - 1) >> n } }
+
+/// How a block moves on the whole, for its neighbours.
+@overflow(wrap)
+priv fn pan_move(j: Job) -> Vector {
+    let p = j.head.pan
+    let fine = j.film.fine.to_i64()
+    let one = 2i64 << (fine + p.shift)
+    let (x0, y0) = ((j.x * 16).to_i64(), (j.y * 16).to_i64())
+    let v: [i64; 2] = [0; 2]
+    for i in 0..2u64 {
+        let right = p.right[i] - (if i == 0 { one } else { 0 })
+        let below = p.below[i] - (if i == 1 { one } else { 0 })
+        let sum: i64 = 0
+        for y in 0..16i64 { for x in 0..16i64 { sum += (p.from[i] + right * (x0 + x) + below * (y0 + y)) >> p.shift } }
+        // In halves of a dot, or quarters.
+        let most = 1i64 << (j.head.reach[0].to_i64() + 4)
+        v[i] = std.num.max(-most, std.num.min(most - 1, down_by(sum, fine + 8 - (if j.film.quarters { 1 } else { 0 }))))
+    }
+    Vector { x: v[0].to_i32(), y: v[1].to_i32() }
+}
+
+/// Brings a block from where the whole picture was.
+@overflow(wrap)
+priv fn bring_pan(mut j: Job) {
+    let p = j.head.pan
+    let bits = j.film.fine.to_i64() + 1
+    let round = (1i64 << (2 * bits - 1)) - j.head.down.to_i64()
+    let across = j.film.across
+    let down = j.film.down
+    warp(j.new.y, mut j.now.y, across * 16, down * 16, j.x * 16, j.y * 16, 16, p.from, p.right, p.below, p.shift, bits, round)
+    let right: [i64; 2] = [p.right[0] * 4, p.right[1] * 4]
+    let below: [i64; 2] = [p.below[0] * 4, p.below[1] * 4]
+    warp(j.new.u, mut j.now.u, across * 8, down * 8, j.x * 8, j.y * 8, 8, p.from_colour, right, below, p.shift + 2, bits, round)
+    warp(j.new.v, mut j.now.v, across * 8, down * 8, j.x * 8, j.y * 8, 8, p.from_colour, right, below, p.shift + 2, bits, round)
+}
+
+@overflow(wrap)
+priv fn warp(from: [u8], mut to: [u8], w: u64, h: u64, x0: u64, y0: u64, size: u64, start: [i64; 2], right: [i64; 2], below: [i64; 2], shift: i64, bits: i64, round: i64) {
+    let one = 1i64 << bits
+    let (last_x, last_y) = (w.to_i64() - 1, h.to_i64() - 1)
+    for y in y0..y0 + size {
+        let px = start[0] + right[0] * x0.to_i64() + below[0] * y.to_i64()
+        let py = start[1] + right[1] * x0.to_i64() + below[1] * y.to_i64()
+        for x in x0..x0 + size {
+            let (sx, sy) = (px >> shift, py >> shift)
+            let (fx, fy) = (sx & (one - 1), sy & (one - 1))
+            let (ix, iy) = (sx >> bits, sy >> bits)
+            let a = std.num.max(0, std.num.min(last_x, ix)).to_u64()
+            let b = std.num.max(0, std.num.min(last_x, ix + 1)).to_u64()
+            let c = std.num.max(0, std.num.min(last_y, iy)).to_u64() * w
+            let d = std.num.max(0, std.num.min(last_y, iy + 1)).to_u64() * w
+            let up = from[c + a].to_i64() * (one - fx) + from[c + b].to_i64() * fx
+            let low = from[d + a].to_i64() * (one - fx) + from[d + b].to_i64() * fx
+            to[y * w + x] = ((up * (one - fy) + low * fy + round) >> (2 * bits)).to_u8()
+            px += right[0]
+            py += right[1]
+        }
+    }
+}

@@ -49,7 +49,7 @@ fn Finder.packet(mut f: Finder, p: [u8]) {
     } else if f.codec is .None {
         let i = s + 12 + ((d[s + 10] & 15).to_u64() << 8 | d[s + 11].to_u64())
         while i + 5 <= end - 4 {
-            let codec: Option<angiogram.Codec> = match d[i] { 1 => .Some(.Mpeg2), 2 => .Some(.Mpeg2), 27 => .Some(.H264), 36 => .Some(.Hevc), _ => .None }
+            let codec: Option<angiogram.Codec> = match d[i] { 1 => .Some(.Mpeg2), 2 => .Some(.Mpeg2), 16 => .Some(.Mpeg4), 27 => .Some(.H264), 36 => .Some(.Hevc), _ => .None }
             if codec is .Some(_) { f.codec = codec; f.video = (d[i + 1] & 31).to_u64() << 8 | d[i + 2].to_u64(); return }
             i += 5 + ((d[i + 3] & 15).to_u64() << 8 | d[i + 4].to_u64())
         }

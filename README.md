@@ -8,10 +8,11 @@ Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and enc
 | Decoding interlaced H.264 | The decoder here |
 | Decoding HEVC | The video chip, or macOS's own decoder |
 | Decoding MPEG-2 | macOS's own decoder |
+| Decoding MPEG-4 (Xvid, DivX) | The decoder here |
 | Deinterlacing | Here |
 | Encoding H.264 and HEVC | The video chip |
 
-It needs Blood 0.0.22, and Apple silicon with macOS 15 or later. Elsewhere it compiles, but only H.264 decoding and deinterlacing are meant to work, and that hasn't been run yet.
+It needs Blood 0.0.22, and Apple silicon with macOS 15 or later. Elsewhere it compiles, but only decoding H.264 and MPEG-4 and deinterlacing are meant to work, and that hasn't been run yet.
 
 ## Try it
 
@@ -46,7 +47,7 @@ while d.take()? is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
 - Times are in ticks of 1/90000 second, as in broadcast video. `take` goes by them to give the pictures in the order they're shown, as early as that's certain.
 - Pictures come as `Nv12`: 4:2:0 with 8 bits, without gaps between the rows.
 - Joining midway is fine: it begins at the next keyframe, and `skipped` says how many went by.
-- Damaged data doesn't end anything, and `damaged` counts it. The chip leaves out all pictures from there to the next keyframe. `open_decoder(.H264, chip: false)` leaves the chip out of it, which hides most damage instead. Interlaced H.264 and MPEG-2 never use the chip.
+- Damaged data doesn't end anything, and `damaged` counts it. The chip leaves out all pictures from there to the next keyframe. `open_decoder(.H264, chip: false)` leaves the chip out of it, which hides most damage instead. Interlaced H.264, MPEG-2 and MPEG-4 never use the chip.
 - The size can change on the way. Look at each picture's `width` and `height`.
 - `dot_w` and `dot_h` say how wide and high a dot is. Older channels often have dots that aren't square.
 - When the times jump back, as when a source begins again, it goes on at the next keyframe. `restart` does that too, but drops what wasn't taken.
@@ -77,9 +78,15 @@ while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 - `live` asks the chip to keep up. It may leave pictures out, and `missing` says how many.
 - It never falls back to encoding without the chip. `open_encoder` fails instead.
 
-### Only the H.264 decoder
+### MPEG-4
 
-`angiogram.h264` works by itself and calls nothing of macOS. `decoder()` puts pictures in order by what the video says, for players, and `live_decoder()` gives each as soon as it's made.
+`.Mpeg4` is for MPEG-4 Part 2, which Xvid, DivX and FFmpeg's `mpeg4` make, and not for H.264. It does all of the Advanced Simple Profile that they use: pictures between two others, four movements in a block, quarters of a dot, matrices, interlaced pictures, and pictures that move as a whole (GMC). What a file says before the first picture has to be in front of the first packet.
+
+It makes the very same pictures as FFmpeg with `-flags bitexact -idct simple`, but for two mistakes in FFmpeg 9.0.2: that forgets how blocks moved whose halves move apart, for the pictures between two others, and it's off by one with some pans.
+
+### Only the decoders here
+
+`angiogram.h264` and `angiogram.mpeg4` work by themselves and call nothing of macOS. In `angiogram.h264`, `decoder()` puts pictures in order by what the video says, for players, and `live_decoder()` gives each as soon as it's made.
 
 ## What it can't do
 
@@ -87,10 +94,11 @@ while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 - Sound, or files such as MP4 and MPEG-TS. It's for the video stream only.
 - Resize pictures.
 - For sure: interlaced H.264 whose two halves come as separate pictures. There's code for it, but `open_decoder` hasn't been tested with such video.
+- MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.
 - Work with pictures on the graphics chip without copying them.
 
 ## Licence
 
-[MIT](LICENSE). The H.264 decoder comes from [Bloodamp](https://github.com/sithtoast/bloodamp), by the same author, who put this copy under MIT. It follows Recommendation ITU-T H.264, and its tables come from there. Patents may still cover H.264 and HEVC in some countries.
+[MIT](LICENSE). The H.264 decoder comes from [Bloodamp](https://github.com/sithtoast/bloodamp), by the same author, who put this copy under MIT. It follows Recommendation ITU-T H.264, and its tables come from there. The MPEG-4 decoder was written for this package. It follows ISO/IEC 14496-2, and its tables come from there. Patents may still cover H.264 and HEVC in some countries.
 
 After a change, run `tools/check`.
