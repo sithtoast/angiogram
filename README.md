@@ -102,14 +102,13 @@ It makes the very same pictures as FFmpeg with the standard's sample streams tha
 
 ### Only the decoders here
 
-`angiogram.h264`, `angiogram.mpeg4` and `angiogram.vc1` work by themselves and call nothing of macOS. In `angiogram.h264`, `decoder()` puts pictures in order by what the video says, for players, and `live_decoder()` gives each as soon as it's made.
+`angiogram.h264`, `angiogram.mpeg4` and `angiogram.vc1` work by themselves and call nothing of macOS. In `angiogram.h264`, `decoder()` puts pictures in order by what the video says, for players, and `live_decoder()` gives each as soon as it's made. Its pictures say whether they hold two moments (`interlaced`) and which rows come first (`top_first`), as each can differ: H.264 can mix whole pictures, woven ones, and halves that come one after the other.
 
 ## What it can't do
 
 - Encode HDR or 10 bits, or turn HDR into plain colour. H.264 with 10 bits comes out with 8.
 - Sound, or files such as MP4 and MPEG-TS. It's for the video stream only.
 - Resize pictures.
-- For sure: interlaced H.264 whose two halves come as separate pictures. There's code for it, but `open_decoder` hasn't been tested with such video.
 - MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.
 - VC-1 of the Simple and Main Profile, which is WMV3 in `.wmv` files. VC-1 can also ask for a picture to be stretched, or for only a part of it to be shown. That's ignored.
 - Encode pictures that are on the graphics chip without copying them.

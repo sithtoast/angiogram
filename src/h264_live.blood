@@ -9,6 +9,8 @@ pub struct Shown {
     pub wide: u32, pub high: u32,
     /// Whether the even rows, with the topmost, come first, if it holds two moments.
     pub top_first: bool,
+    /// Whether it does. Only H.264 says so here.
+    pub interlaced: bool = false,
     /// How many of its blocks never came, and were filled in from another picture.
     pub holes: u64,
 }
@@ -66,7 +68,7 @@ pub fn Decoder.picture_nv12(mut d: Decoder, mut out: std.bytes.Bytes) -> Option<
             out.push_bytes(line[..half * 2])
         }
         let film = d.films[d.film]
-        return .Some(Shown { time: f.time, w, h, wide: film.wide, high: film.high, top_first: f.order[0] <= f.order[1], holes: f.holes })
+        return .Some(Shown { time: f.time, w, h, wide: film.wide, high: film.high, top_first: is_top_first(f.order, f.low_first), interlaced: f.moments, holes: f.holes })
     }
     .None
 }

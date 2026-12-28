@@ -200,7 +200,7 @@ def crc(d):
     return struct.pack(">I", c)
 
 
-def stream(pictures):
+def stream(pictures, kind=16):
     """A transport stream of them."""
     count, out = {}, []
     def packets(pid, d, table=False):
@@ -216,10 +216,10 @@ def stream(pictures):
             out.append(head + part); first = False
     def section(d): return d + crc(d)
     packets(0, section(bytes([0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0])), True)
-    packets(4096, section(bytes([2, 0xb0, 18, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0, 16, 0xe1, 0, 0xf0, 0])), True)
+    packets(4096, section(bytes([2, 0xb0, 18, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0, kind, 0xe1, 0, 0xf0, 0])), True)
     def stamp(mark, t): return bytes([mark << 4 | t >> 29 & 14 | 1, t >> 22 & 255, t >> 14 & 254 | 1, t >> 7 & 255, t << 1 & 254 | 1])
-    for i, (at, d) in enumerate(pictures):
-        packets(256, b"\0\0\1\xe0\0\0\x80\xc0\x0a" + stamp(3, 90000 + at * 3600) + stamp(1, 90000 + (i - 3) * 3600) + d)
+    for i, (at, d, *when) in enumerate(pictures):
+        packets(256, b"\0\0\1\xe0\0\0\x80\xc0\x0a" + stamp(3, 90000 + int(at * 3600)) + stamp(1, 90000 + int(((when or [i])[0] - 3) * 3600)) + d)
     return b"".join(out)
 
 
