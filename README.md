@@ -29,7 +29,24 @@ build/decode < in.ts | build/encode out.h264 6000000
 
 ## Use it
 
-Put `angiogram.Mac` in the `provide` of your `main`, allow its calls to macOS with `allow_ffi: true`, and, if Blood fetches the package, `allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame"]`.
+To add it to a package of yours:
+
+```sh
+blood pkg add github:sithtoast/angiogram@v0.3.1 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame
+```
+
+Blood refuses to add it without those three: they allow its calls to macOS, and the two functions that macOS calls back. You can also write it in your `package.blood` yourself:
+
+```blood
+deps: [Dep {
+    name: "angiogram"
+    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.3.1" }
+    allow_ffi: true
+    allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame"]
+}]
+```
+
+Then put `angiogram.Mac` in the `provide` of your `main`.
 
 ### Decoding
 
