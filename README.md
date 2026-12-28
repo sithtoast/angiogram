@@ -8,10 +8,12 @@ Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and enc
 | Decoding interlaced H.264 | The decoder here |
 | Decoding HEVC | The video chip, or macOS's own decoder |
 | Decoding MPEG-2 | macOS's own decoder |
+| Decoding MPEG-4 (Xvid, DivX) | The decoder here |
+| Decoding VC-1 (Blu-ray, HD DVD) | The decoder here |
 | Deinterlacing | Here |
 | Encoding H.264 and HEVC | The video chip |
 
-It needs Blood 0.0.22, and Apple silicon with macOS 15 or later. Elsewhere it compiles, but only H.264 decoding and deinterlacing are meant to work, and that hasn't been run yet.
+It needs Blood 0.0.22, and Apple silicon with macOS 15 or later. Elsewhere it compiles, but only decoding H.264, MPEG-4 and VC-1 and deinterlacing are meant to work, and that hasn't been run yet.
 
 ## Try it
 
@@ -46,9 +48,12 @@ while d.take()? is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
 - Times are in ticks of 1/90000 second, as in broadcast video. `take` goes by them to give the pictures in the order they're shown, as early as that's certain.
 - Pictures come as `Nv12`: 4:2:0 with 8 bits, without gaps between the rows.
 - Joining midway is fine: it begins at the next keyframe, and `skipped` says how many went by.
-- Damaged data doesn't end anything, and `damaged` counts it. The chip leaves out all pictures from there to the next keyframe. `open_decoder(.H264, chip: false)` leaves the chip out of it, which hides most damage instead. Interlaced H.264 and MPEG-2 never use the chip.
+- Damaged data doesn't end anything, and `damaged` counts it. The chip leaves out all pictures from there to the next keyframe. `open_decoder(.H264, chip: false)` leaves the chip out of it, which hides most damage instead. Interlaced H.264, MPEG-2, MPEG-4 and VC-1 never use the chip.
 - The size can change on the way. Look at each picture's `width` and `height`.
 - `dot_w` and `dot_h` say how wide and high a dot is. Older channels often have dots that aren't square.
+- HEVC can come with all its 10 bits: `open_decoder(.Hevc, deep: true)`. Pictures are then `P010`: like `Nv12`, but each number has two bytes, with the 10 bits at the upper end. Without `deep`, 10 bits become 8.
+- `light` says whether HEVC is HDR (`Pq` or `Hlg`). The numbers stay as they are in the video: bringing HDR down to a common screen is up to you.
+- `take_raw` gives a picture where macOS has it, as a `CVPixelBuffer`, without copying it. That's for showing it with Metal or Core Image. Close it soon. Pictures that the decoders here make have no such place, so it fails for them, and `take` still gives them.
 - When the times jump back, as when a source begins again, it goes on at the next keyframe. `restart` does that too, but drops what wasn't taken.
 
 ### Deinterlacing
@@ -77,20 +82,40 @@ while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 - `live` asks the chip to keep up. It may leave pictures out, and `missing` says how many.
 - It never falls back to encoding without the chip. `open_encoder` fails instead.
 
-### Only the H.264 decoder
+### MPEG-4
 
-`angiogram.h264` works by itself and calls nothing of macOS. `decoder()` puts pictures in order by what the video says, for players, and `live_decoder()` gives each as soon as it's made.
+`.Mpeg4` is for MPEG-4 Part 2, which Xvid, DivX and FFmpeg's `mpeg4` make, and not for H.264. It does all of the Advanced Simple Profile that they use: pictures between two others, four movements in a block, quarters of a dot, matrices, interlaced pictures, and pictures that move as a whole (GMC). What a file says before the first picture has to be in front of the first packet.
+
+It makes the very same pictures as FFmpeg with `-flags bitexact -idct simple`, but for two mistakes in FFmpeg 9.0.2: that forgets how blocks moved whose halves move apart, for the pictures between two others, and it's off by one with some pans.
+
+### VC-1
+
+`.Vc1` is for the Advanced Profile of VC-1, as on Blu-ray and HD DVD discs. Files often call it `WVC1`. It does all of that profile: whole pictures, two halves woven together or one after the other, pictures between two others, fades, and slices. What a file says before the first picture has to be in front of the first packet, with its marks. The mark in front of a picture can be missing, as in most MKV files, but not where you put headers in front of it: add `00 00 01 0D` between them then.
+
+It makes the very same pictures as FFmpeg with the standard's sample streams that were tried, and with thousands of made-up streams. FFmpeg 9.0.2 doesn't keep to the standard in a few places, and there the pictures differ:
+
+- quality that varies in every picture (`DQUANT` 2)
+- rounding how colours move (`FASTUVMC`) between two pictures, in woven pictures, and between halves
+- longer movements up and down (`DMVRANGE`) in whole pictures of interlaced film
+- pieces from far above or below an interlaced picture
+- pictures between two others right after a fade and a repeated picture
+
+### Only the decoders here
+
+`angiogram.h264`, `angiogram.mpeg4` and `angiogram.vc1` work by themselves and call nothing of macOS. In `angiogram.h264`, `decoder()` puts pictures in order by what the video says, for players, and `live_decoder()` gives each as soon as it's made.
 
 ## What it can't do
 
-- HDR or 10 bits. Such video comes out with 8 bits.
+- Encode HDR or 10 bits, or turn HDR into plain colour. H.264 with 10 bits comes out with 8.
 - Sound, or files such as MP4 and MPEG-TS. It's for the video stream only.
 - Resize pictures.
 - For sure: interlaced H.264 whose two halves come as separate pictures. There's code for it, but `open_decoder` hasn't been tested with such video.
-- Work with pictures on the graphics chip without copying them.
+- MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.
+- VC-1 of the Simple and Main Profile, which is WMV3 in `.wmv` files. VC-1 can also ask for a picture to be stretched, or for only a part of it to be shown. That's ignored.
+- Encode pictures that are on the graphics chip without copying them.
 
 ## Licence
 
-[MIT](LICENSE). The H.264 decoder comes from [Bloodamp](https://github.com/sithtoast/bloodamp), by the same author, who put this copy under MIT. It follows Recommendation ITU-T H.264, and its tables come from there. Patents may still cover H.264 and HEVC in some countries.
+[MIT](LICENSE). The H.264 decoder comes from [Bloodamp](https://github.com/sithtoast/bloodamp), by the same author, who put this copy under MIT. It follows Recommendation ITU-T H.264, and its tables come from there. The MPEG-4 decoder was written for this package. It follows ISO/IEC 14496-2, and its tables come from there. So was the VC-1 decoder, which follows SMPTE ST 421:2013. Patents may still cover H.264, HEVC and VC-1 in some countries.
 
 After a change, run `tools/check`.

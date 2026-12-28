@@ -1,12 +1,12 @@
 /// `angiogram`: decodes, deinterlaces and encodes video, in Blood alone. There is no C here: what it doesn't do itself goes straight to macOS.
 Package {
     name: "angiogram"
-    version: "0.1.0"
+    version: "0.3.0"
     caps: []
     ffi: Ffi {
         symbols: [
             "CFBooleanGetValue", "CFDataCreate", "CFDataGetBytePtr", "CFDictionaryCreateMutable", "CFDictionaryGetValue",
-            "CFDictionarySetValue", "CFNumberCreate", "CFNumberGetValue", "CFRelease", "CFRetain", "CFStringCreateWithCString",
+            "CFDictionarySetValue", "CFEqual", "CFNumberCreate", "CFNumberGetValue", "CFRelease", "CFRetain", "CFStringCreateWithCString",
             "CMBlockBufferCopyDataBytes", "CMBlockBufferCreateWithMemoryBlock", "CMBlockBufferGetDataLength",
             "CMBlockBufferReplaceDataBytes", "CMFormatDescriptionGetExtension", "CMSampleBufferCreateReady",
             "CMSampleBufferGetDataBuffer", "CMSampleBufferGetFormatDescription", "CMSampleBufferGetPresentationTimeStamp",

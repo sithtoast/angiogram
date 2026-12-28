@@ -1,6 +1,10 @@
 /// Decodes the video in a transport stream (MPEG-TS, as TV comes in) from the standard input, and writes it without compression (Y4M).
+/// VC-1 can also come as it is, as in `.vc1` files.
 ///
 ///   decode [nochip] < IN.ts > OUT.y4m
+///   decode deep < IN.ts > OUT.y4m
+///
+/// `deep` keeps all 10 bits of HEVC.
 namespace angiogram.examples.decode
 
 struct Bad { what: str }
@@ -49,7 +53,7 @@ fn Finder.packet(mut f: Finder, p: [u8]) {
     } else if f.codec is .None {
         let i = s + 12 + ((d[s + 10] & 15).to_u64() << 8 | d[s + 11].to_u64())
         while i + 5 <= end - 4 {
-            let codec: Option<angiogram.Codec> = match d[i] { 1 => .Some(.Mpeg2), 2 => .Some(.Mpeg2), 27 => .Some(.H264), 36 => .Some(.Hevc), _ => .None }
+            let codec: Option<angiogram.Codec> = match d[i] { 1 => .Some(.Mpeg2), 2 => .Some(.Mpeg2), 16 => .Some(.Mpeg4), 234 => .Some(.Vc1), 27 => .Some(.H264), 36 => .Some(.Hevc), _ => .None }
             if codec is .Some(_) { f.codec = codec; f.video = (d[i + 1] & 31).to_u64() << 8 | d[i + 2].to_u64(); return }
             i += 5 + ((d[i + 3] & 15).to_u64() << 8 | d[i + 4].to_u64())
         }
@@ -84,13 +88,21 @@ fn write_ready(mut d: angiogram.Decoder, mut count: u64, mut size: u64) needs { 
         if count == 0 {
             // The rate is only a guess here: the times are what counts.
             let scan = if !p.interlaced { "p" } else if p.top_first { "t" } else { "b" }
-            std.sys.Stdio.write_out("YUV4MPEG2 W$w H$h F30:1 I$scan C420jpeg\n")?
+            std.sys.Stdio.write_out("YUV4MPEG2 W$w H$h F30:1 I$scan ${if p.deep { "C420p10 XYSCSS=420P10" } else { "C420jpeg" }}\n")?
             size = w << 32 | h
         }
         if size != w << 32 | h { fail Bad { what: "the size changed to ${w}x$h, which Y4M can't do" } }
         let all = p.pixels.len()
         let out = std.bytes.Bytes.with_capacity(all + 6)
         out.push_bytes("FRAME\n")
+        if p.deep {
+            // Y4M wants the 10 bits at the lower end.
+            for i in 0..w * h { push_deep(mut out, p.pixels, i) }
+            for part in 0..2u64 { let i = w * h + part; while i < all / 2 { push_deep(mut out, p.pixels, i); i += 2 } }
+            std.sys.Stdio.write_out(out)?
+            count += 1
+            continue
+        }
         out.push_bytes(p.pixels.view_range(0, w * h))
         for part in 0..2 {
             let i = w * h + part
@@ -101,15 +113,22 @@ fn write_ready(mut d: angiogram.Decoder, mut count: u64, mut size: u64) needs { 
     }
 }
 
-fn convert(use_chip: bool) needs { angiogram.Mac, std.sys.Clock, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
+fn push_deep(mut out: std.bytes.Bytes, pixels: std.bytes.Bytes, i: u64) {
+    let v = (pixels.byte(i * 2).to_u32() | pixels.byte(i * 2 + 1).to_u32() << 8) >> 6
+    out.push_byte((v & 255).to_u8())
+    out.push_byte((v >> 8).to_u8())
+}
+
+fn convert(use_chip: bool, deep: bool) needs { angiogram.Mac, std.sys.Clock, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
     let f = Finder { gathered: std.bytes.Bytes.new(), ready: [] }
     let b = std.bytes.Bytes.new()
     while f.codec is .None {
         if std.sys.Stdio.read_in(mut b)? == 0 { fail Bad { what: "there's no video in that" } }
+        if b.len() >= 4 && b.byte(0) == 0 && b.byte(2) == 1 && b.byte(3) == 15 { convert_raw(mut b)?; return }
         feed(mut f, mut b)
     }
     let .Some(codec) = f.codec else { return }
-    let d = angiogram.open_decoder(codec, use_chip)?
+    let d = angiogram.open_decoder(codec, use_chip, deep)?
     defer d.close()
     let begun = std.sys.Clock.now()
     let count: u64 = 0
@@ -130,6 +149,49 @@ fn convert(use_chip: bool) needs { angiogram.Mac, std.sys.Clock, std.sys.Stdio }
     std.sys.Stdio.eprintln("$count pictures, ${d.skipped()} skipped, ${d.damaged()} damaged, chip: $chip, ${(std.sys.Clock.now() - begun) / 1000000} ms")
 }
 
+/// Decodes VC-1 that isn't in anything. It has no times, but pictures between others can be told apart.
+fn convert_raw(mut b: std.bytes.Bytes) needs { angiogram.Mac, std.sys.Clock, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
+    while std.sys.Stdio.read_in(mut b)? > 0 { }
+    let all = b.view_range(0, b.len())
+    let parts: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let seen = false
+    let i: u64 = 0
+    while i + 4 <= all.len() {
+        if all[i] != 0 || all[i + 1] != 0 || all[i + 2] != 1 { i += 1; continue }
+        // Headers and pictures begin something new, once there was a picture.
+        let kind = all[i + 3]
+        if seen && kind >= 13 && kind <= 15 { parts.push((from, i)); from = i; seen = false }
+        if kind == 13 { seen = true }
+        i += 4
+    }
+    if seen { parts.push((from, all.len())) }
+    let order: Vec<i64> = Vec.filled(parts.len(), 0)
+    let looker = angiogram.vc1.decoder()
+    let next: i64 = 0
+    let last = parts.len()
+    for k in 0..parts.len() {
+        let p = all[parts[k].0..parts[k].1]
+        looker.header(p)
+        if looker.kind_of(p).between { order[k] = next; next += 1; continue }
+        if last < parts.len() { order[last] = next; next += 1 }
+        last = k
+    }
+    if last < parts.len() { order[last] = next }
+    let d = angiogram.open_decoder(.Vc1, false)?
+    defer d.close()
+    let begun = std.sys.Clock.now()
+    let count: u64 = 0
+    let size: u64 = 0
+    for k in 0..parts.len() {
+        d.push(all[parts[k].0..parts[k].1], order[k] * 3000, k.to_i64() * 3000 - 6000)?
+        write_ready(mut d, mut count, mut size)?
+    }
+    d.finish()
+    write_ready(mut d, mut count, mut size)?
+    std.sys.Stdio.eprintln("$count pictures, ${d.skipped()} skipped, ${d.damaged()} damaged, chip: false, ${(std.sys.Clock.now() - begun) / 1000000} ms")
+}
+
 /// Hands on the whole packets in `b`.
 fn feed(mut f: Finder, mut b: std.bytes.Bytes) {
     let i: u64 = 0
@@ -144,8 +206,9 @@ fn feed(mut f: Finder, mut b: std.bytes.Bytes) {
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     let use_chip = args.len() == 0 || args[0] != "nochip"
+    let deep = args.len() > 0 && args[0] == "deep"
     provide { angiogram.Mac } {
-        try { convert(use_chip)?; 0 } catch {
+        try { convert(use_chip, deep)?; 0 } catch {
             angiogram.Error { what, code } => { std.sys.Stdio.eprintln("decode: $what ($code)"); 1 },
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("decode: can't read or write"); 1 },
             Bad { what } => { std.sys.Stdio.eprintln("decode: $what"); 1 },

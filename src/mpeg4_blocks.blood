@@ -1,0 +1,430 @@
+/// Reading blocks: how each is made, its movements, and its coefficients.
+namespace angiogram.mpeg4
+
+/// Looks up a code. Answers 99 if there's none like that.
+@inline(always) @overflow(wrap)
+priv fn code(mut b: angiogram.h264.Bits, d: [u8], table: [u16]) -> u64 {
+    let e = table[(b.peek(d) >> 20).to_u64()]
+    if e == 0 { return 99 }
+    b.at += (e >> 8).to_u64()
+    (e & 255).to_u64()
+}
+
+/// Makes the next block. False if what's stored can't be.
+priv fn block(mut j: Job) -> bool {
+    let kind = j.head.kind
+    let n = j.n
+    j.apart = false
+    if kind == BOTH { return block_between(mut j) }
+    j.now.blocks[n] = Move { part: j.part }
+    let how: u64 = 0
+    let colours: u64 = 0
+    if kind == WHOLE {
+        loop {
+            let c = code(mut j.b, j.data, j.codes.stored_kinds)
+            if c == 99 || j.b.at > j.b.end { return false }
+            if c == 8 { continue }
+            how = if c < 4 { 1 } else { 3 }
+            colours = c & 3
+            break
+        }
+    } else {
+        loop {
+            if j.b.bit(j.data) {
+                if kind == PAN {
+                    j.now.blocks[n] = Move { kind: PANNED, part: j.part, moves: [pan_move(j); 4] }
+                    bring_pan(mut j)
+                } else { bring_one(mut j, 0, STILL, false) }
+                return true
+            }
+            let c = code(mut j.b, j.data, j.codes.moved_kinds)
+            if c == 99 || j.b.at > j.b.end { return false }
+            // Only there to fill space.
+            if c == 20 { continue }
+            how = c >> 2
+            colours = c & 3
+            break
+        }
+    }
+    let stored = how == 1 || how == 3
+    let pan = kind == PAN && (how == 0 || how == 2) && j.b.bit(j.data)
+    let lean = stored && j.b.bit(j.data)
+    let pieces = code(mut j.b, j.data, j.codes.pieces)
+    if pieces == 99 { return false }
+    if !stored { pieces = 15 - pieces }
+    pieces = pieces << 2 | colours
+    // The averages are stored by what it was until now.
+    let apart_levels = j.qp < j.head.limit
+    if how == 2 || how == 3 {
+        let by: [i32; 4] = [-1, -2, 1, 2]
+        j.qp = std.num.max(1, std.num.min(31, j.qp + by[j.b.take(j.data, 2).to_u64()]))
+    }
+    if j.film.interlaced && (stored || pieces != 0) { j.apart = j.b.bit(j.data) }
+
+    if stored {
+        j.now.blocks[n].kind = STORED
+        j.edges[n].part = j.part
+        j.edges[n].qp = j.qp
+        for i in 0..6u64 { if !stored_piece(mut j, i, pieces >> (5 - i) & 1 == 1, apart_levels, lean) { return false } }
+        return true
+    }
+    if pan {
+        j.now.blocks[n] = Move { kind: PANNED, part: j.part, moves: [pan_move(j); 4] }
+        bring_pan(mut j)
+        return correct(mut j, pieces)
+    }
+    let reach = j.head.reach[0]
+    if how == 4 {
+        for q in 0..4u64 {
+            let g = expect(j, q)
+            let v = Vector { x: read_move(mut j, g.x, reach), y: read_move(mut j, g.y, reach) }
+            j.now.blocks[n].moves[q] = v
+        }
+        j.now.blocks[n].kind = FOUR
+        let m = j.now.blocks[n].moves
+        bring_four(mut j, 0, m, false)
+    } else if j.film.interlaced && j.b.bit(j.data) {
+        let odd = [j.b.bit(j.data), j.b.bit(j.data)]
+        let g = expect(j, 0)
+        let h: [Vector; 2] = [STILL; 2]
+        for i in 0..2u64 { h[i].x = read_move(mut j, g.x, reach); h[i].y = read_move(mut j, g.y / 2, reach) }
+        let x = h[0].x + h[1].x
+        // For its neighbours it moves as both do on the whole.
+        let v = Vector { x: (x >> 1) | (x & 1), y: h[0].y + h[1].y }
+        j.now.blocks[n] = Move { kind: HALVES, part: j.part, moves: [v; 4], halves: h, odd }
+        bring_halves(mut j, 0, h, odd, false)
+    } else {
+        let g = expect(j, 0)
+        let v = Vector { x: read_move(mut j, g.x, reach), y: read_move(mut j, g.y, reach) }
+        j.now.blocks[n].moves = [v; 4]
+        j.now.blocks[n].kind = ONE
+        bring_one(mut j, 0, v, false)
+    }
+    j.b.at <= j.b.end && correct(mut j, pieces)
+}
+
+/// Makes a block of a picture that's between two others.
+priv fn block_between(mut j: Job) -> bool {
+    let n = j.n
+    j.now.blocks[n] = Move { part: j.part }
+    // Where nothing changed until the next picture, nothing is stored.
+    let there: Move = j.new.blocks[n]
+    if there.kind == SAME { bring_one(mut j, 0, STILL, false); return true }
+    if j.b.bit(j.data) { bring_direct(mut j, there, STILL); return true }
+    let empty = j.b.bit(j.data)
+    let zeros = j.b.peek(j.data).leading_zeros().to_u64()
+    if zeros > 3 { return false }
+    j.b.at += zeros + 1
+    let pieces: u64 = if empty { 0 } else { j.b.take(j.data, 6).to_u64() }
+    if zeros != 0 && pieces != 0 && j.b.bit(j.data) {
+        j.qp = std.num.max(1, std.num.min(31, j.qp + (if j.b.bit(j.data) { 2 } else { -2 })))
+    }
+    if j.film.interlaced && pieces != 0 { j.apart = j.b.bit(j.data) }
+    if zeros == 0 {
+        let v = Vector { x: read_move(mut j, 0, 1), y: read_move(mut j, 0, 1) }
+        bring_direct(mut j, there, v)
+        return j.b.at <= j.b.end && correct(mut j, pieces)
+    }
+    // From both sides, from the one after, or from the one before.
+    let uses = [zeros != 2, zeros != 3]
+    let halves = j.film.interlaced && j.b.bit(j.data)
+    let odd: [bool; 4] = [false; 4]
+    if halves { for s in 0..2u64 { if uses[s] { odd[s * 2] = j.b.bit(j.data); odd[s * 2 + 1] = j.b.bit(j.data) } } }
+    let first = true
+    let all: [Vector; 4] = [STILL; 4]
+    for s in 0..2u64 {
+        if !uses[s] { continue }
+        let reach = j.head.reach[s]
+        if halves {
+            for i in 0..2u64 {
+                let g = j.last[s * 2 + i]
+                let v = Vector { x: read_move(mut j, g.x, reach), y: read_move(mut j, g.y / 2, reach) }
+                all[s * 2 + i] = v
+                j.last[s * 2 + i] = Vector { x: v.x, y: v.y * 2 }
+            }
+        } else {
+            let g = j.last[s * 2]
+            let v = Vector { x: read_move(mut j, g.x, reach), y: read_move(mut j, g.y, reach) }
+            all[s * 2] = v
+            j.last[s * 2] = v
+            j.last[s * 2 + 1] = v
+        }
+    }
+    if j.b.at > j.b.end { return false }
+    for s in 0..2u64 {
+        if !uses[s] { continue }
+        if halves { bring_halves(mut j, s, [all[s * 2], all[s * 2 + 1]], [odd[s * 2], odd[s * 2 + 1]], !first) } else { bring_one(mut j, s, all[s * 2], !first) }
+        first = false
+    }
+    correct(mut j, pieces)
+}
+
+/// How a quarter of a block moves, and whether that may be used here.
+@inline(always)
+priv fn moved(j: Job, at: u64, q: u64) -> Option<Vector> {
+    if at == NONE || j.now.blocks[at].part != j.part { return .None }
+    .Some(j.now.blocks[at].moves[q])
+}
+
+/// How a quarter probably moves: the middle of what's to the left, above, and above to the right.
+@overflow(wrap)
+priv fn expect(j: Job, q: u64) -> Vector {
+    let n = j.n
+    let around = match q {
+        0 => [moved(j, j.left, 1), moved(j, j.up, 2), moved(j, j.up_right, 2)],
+        1 => [moved(j, n, 0), moved(j, j.up, 3), moved(j, j.up_right, 2)],
+        2 => [moved(j, j.left, 3), moved(j, n, 0), moved(j, n, 1)],
+        _ => [moved(j, n, 2), moved(j, n, 0), moved(j, n, 1)],
+    }
+    let v: [Vector; 3] = [STILL; 3]
+    let known: u64 = 0
+    let only = STILL
+    for i in 0..3u64 { if around[i] is .Some(m) { v[i] = m; only = m; known += 1 } }
+    if known < 2 { return only }
+    Vector { x: middle(v[0].x, v[1].x, v[2].x), y: middle(v[0].y, v[1].y, v[2].y) }
+}
+
+@inline(always)
+priv fn middle(a: i32, b: i32, c: i32) -> i32 { std.num.max(std.num.min(a, b), std.num.min(std.num.max(a, b), c)) }
+
+/// Reads one part of a movement, which is stored as how far it's from `guess`. After nonsense, it's past the end.
+@overflow(wrap)
+priv fn read_move(mut j: Job, guess: i32, reach: u64) -> i32 {
+    let c = code(mut j.b, j.data, j.codes.moves)
+    if c == 99 { j.b.at = j.b.end + 1; return 0 }
+    if c == 0 { return guess }
+    let minus = j.b.bit(j.data)
+    let v = c.to_i32()
+    if reach > 1 { v = ((v - 1) << (reach - 1).to_i32() | j.b.take(j.data, reach - 1).to_i32()) + 1 }
+    let rest: i32 = 27 - reach.to_i32()
+    // It goes on at the other end.
+    ((guess + (if minus { -v } else { v })) << rest) >> rest
+}
+
+/// Reads coefficients from place `i` on, up to the last. False if there are too many.
+@overflow(wrap)
+priv fn read_waves(mut b: angiogram.h264.Bits, d: [u8], w: Waves, order: [u8; 64], i: u64, mut out: [i32; 64]) -> bool {
+    let i = i
+    loop {
+        let x = b.peek(d)
+        let e = w.found[(x >> 20).to_u64()]
+        if e == 0 { return false }
+        let last: u64 = 0
+        let level: i32 = 0
+        if e >> 8 & 127 == 127 {
+            b.at += 7
+            let way = x << 7
+            if way >> 30 == 3 {
+                // Written out: whether it's the last, the zeros before it, and how high it is, with a 1 around that.
+                let y = way << 2
+                b.at += 23
+                last = (y >> 31).to_u64()
+                i += (y >> 25 & 63).to_u64()
+                level = (y << 8).cast_signed() >> 20
+            } else {
+                // As another, but higher or after more zeros.
+                let more = way >> 31 == 1
+                b.at += if more { 2 } else { 1 }
+                let e = w.found[(b.peek(d) >> 20).to_u64()]
+                if e == 0 || e >> 8 & 127 == 127 { return false }
+                b.at += (e >> 16).to_u64()
+                last = (e >> 15 & 1).to_u64()
+                let run = (e >> 8 & 127).to_u64()
+                level = (e & 255).to_i32()
+                if more { run += w.zeros[last * 64 + level.to_u64()].to_u64() + 1 } else { level += w.tops[last * 64 + run] }
+                i += run
+                if b.bit(d) { level = -level }
+            }
+        } else {
+            let n = e >> 16
+            last = (e >> 15 & 1).to_u64()
+            i += (e >> 8 & 127).to_u64()
+            level = (e & 255).to_i32()
+            if x << n >> 31 == 1 { level = -level }
+            b.at += n.to_u64() + 1
+        }
+        if i > 63 { return false }
+        out[order[i].to_u64()] = level
+        i += 1
+        if last == 1 { return true }
+    }
+}
+
+@inline(always)
+priv fn limit(x: i32) -> i32 { std.num.max(-2048, std.num.min(2047, x)) }
+
+/// Turns what's stored into coefficients, but for the first of stored pieces.
+@overflow(wrap)
+priv fn unscale(mut j: Job, stored: bool) {
+    let q = j.qp
+    let from: u64 = if stored { 1 } else { 0 }
+    if !j.film.matrices {
+        let more = (q - 1) | 1
+        for i in from..64 {
+            let x = j.waves[i]
+            if x != 0 { j.waves[i] = limit(if x > 0 { x * 2 * q + more } else { x * 2 * q - more }) }
+        }
+        return
+    }
+    let sum: i32 = if stored { j.waves[0] } else { 0 }
+    for i in from..64 {
+        let x = j.waves[i]
+        if x == 0 { continue }
+        let a = if x < 0 { -x } else { x }
+        let v = if stored { a * j.film.stored[i].to_i32() * q >> 3 } else { (a * 2 + 1) * j.film.moved[i].to_i32() * q >> 4 }
+        v = limit(if x < 0 { -v } else { v })
+        j.waves[i] = v
+        sum += v
+    }
+    // So that rounding can't add up over many pictures.
+    if sum & 1 == 0 { j.waves[63] = j.waves[63] ^ 1 }
+}
+
+/// Where a piece goes, and how far its rows are from each other.
+@inline(always) @overflow(wrap)
+priv fn place(j: Job, i: u64) -> (u64, u64) {
+    let stride = j.film.across * 16
+    if i >= 4 { return (j.y * 4 * stride + j.x * 8, stride / 2) }
+    let at = j.y * 16 * stride + j.x * 16 + (i & 1) * 8
+    if j.apart { (at + (i >> 1) * stride, stride * 2) } else { (at + (i >> 1) * 8 * stride, stride) }
+}
+
+/// Adds coefficients to a block that was brought from elsewhere.
+priv fn correct(mut j: Job, pieces: u64) -> bool {
+    let order: [u8; 64] = if j.head.upright { UPRIGHT } else { ZIGZAG }
+    for i in 0..6u64 {
+        if pieces >> (5 - i) & 1 == 0 { continue }
+        j.waves = [0; 64]
+        if !read_waves(mut j.b, j.data, j.codes.moved, order, 0, mut j.waves) { return false }
+        unscale(mut j, false)
+        let (at, stride) = place(j, i)
+        let t = steps(j.waves)
+        if i < 4 { add(mut j.now.y, at, stride, t) } else if i == 4 { add(mut j.now.u, at, stride, t) } else { add(mut j.now.v, at, stride, t) }
+    }
+    true
+}
+
+/// The average of a neighbour's piece, or the middle if it has none.
+@inline(always)
+priv fn level_of(j: Job, at: u64, i: u64) -> i32 { if at == NONE || j.edges[at].part != j.part { 1024 } else { j.edges[at].level[i] } }
+
+/// Makes a piece that's stored. Its average is guessed from its neighbours, and if it's `lean`, so are the coefficients on that side.
+@overflow(wrap)
+priv fn stored_piece(mut j: Job, i: u64, coded: bool, apart_level: bool, lean: bool) -> bool {
+    let n = j.n
+    let (a, a_i): (u64, u64) = match i { 0 => (j.left, 1), 1 => (n, 0), 2 => (j.left, 3), 3 => (n, 2), _ => (j.left, i) }
+    let (b, b_i): (u64, u64) = match i { 0 => (j.up, 2), 1 => (j.up, 3), 2 => (n, 0), 3 => (n, 1), _ => (j.up, i) }
+    let (c, c_i): (u64, u64) = match i { 0 => (j.up_left, 3), 1 => (j.up, 2), 2 => (j.left, 1), 3 => (n, 0), _ => (j.up_left, i) }
+    let left = level_of(j, a, a_i)
+    let up = level_of(j, b, b_i)
+    let corner = level_of(j, c, c_i)
+    let from_up = (left - corner).abs() < (corner - up).abs()
+    let q = j.qp
+    let by: i32 = if i < 4 { if q < 5 { 8 } else if q < 9 { 2 * q } else if q < 25 { q + 8 } else { 2 * q - 16 } } else { if q < 5 { 8 } else if q < 25 { (q + 13) / 2 } else { q - 6 } }
+    j.waves = [0; 64]
+    let level: i32 = 0
+    if apart_level {
+        let size = if i < 4 { code(mut j.b, j.data, j.codes.levels) } else { code(mut j.b, j.data, j.codes.colour_levels) }
+        if size == 99 { return false }
+        if size > 0 {
+            level = j.b.take(j.data, size).to_i32()
+            if level >> (size - 1).to_i32() == 0 { level = level - (1 << size.to_i32()) + 1 }
+            if size > 8 { j.b.at += 1 }
+        }
+    }
+    if coded {
+        let order: [u8; 64] = if j.head.upright || lean && !from_up { UPRIGHT } else if lean { FLAT } else { ZIGZAG }
+        if !read_waves(mut j.b, j.data, j.codes.stored, order, if apart_level { 1 } else { 0 }, mut j.waves) { return false }
+    }
+    if !apart_level { level = j.waves[0] }
+    level = std.num.max(0, std.num.min(2047, (level + ((if from_up { up } else { left }) + (by >> 1)) / by) * by))
+    j.waves[0] = level
+    if lean {
+        let (at, k_i) = if from_up { (b, b_i) } else { (a, a_i) }
+        if at != NONE && j.edges[at].part == j.part {
+            let other = j.edges[at].qp
+            for k in 1..8u64 {
+                let x = if from_up { j.edges[at].top[k_i * 8 + k] } else { j.edges[at].left[k_i * 8 + k] }
+                if other != q { x = x * other; x = if x > 0 { (x + (q >> 1)) / q } else { (x - (q >> 1)) / q } }
+                j.waves[if from_up { k } else { k * 8 }] += x
+            }
+        }
+    }
+    j.edges[n].level[i] = level
+    for k in 1..8u64 { j.edges[n].top[i * 8 + k] = j.waves[k]; j.edges[n].left[i * 8 + k] = j.waves[k * 8] }
+    unscale(mut j, true)
+    let (at, stride) = place(j, i)
+    let t = steps(j.waves)
+    if i < 4 { set(mut j.now.y, at, stride, t) } else if i == 4 { set(mut j.now.u, at, stride, t) } else { set(mut j.now.v, at, stride, t) }
+    true
+}
+
+@inline(always) @overflow(wrap)
+priv fn clip(x: i32) -> u8 { if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() } }
+
+@overflow(wrap)
+priv fn set(mut p: [u8], at: u64, stride: u64, t: [i32; 64]) {
+    for y in 0..8u64 { let o = at + y * stride; for x in 0..8u64 { p[o + x] = clip(t[y * 8 + x]) } }
+}
+@overflow(wrap)
+priv fn add(mut p: [u8], at: u64, stride: u64, t: [i32; 64]) {
+    for y in 0..8u64 { let o = at + y * stride; for x in 0..8u64 { p[o + x] = clip(p[o + x].to_i32() + t[y * 8 + x]) } }
+}
+
+/// Turns coefficients into steps from dot to dot.
+///
+/// The standard only says how exact this has to be. It rounds as FFmpeg does, so that both make the same pictures.
+@overflow(wrap)
+priv fn steps(c: [i32; 64]) -> [i32; 64] {
+    let t: [i32; 64] = [0; 64]
+    let more: i32 = 0
+    for i in 0..64u64 { t[(i & 7) * 8 + (i >> 3)] = c[i]; if i > 0 { more = more | c[i] } }
+    if more == 0 { return [(16383 * (c[0] * 8 + 32)) >> 20; 64] }
+    let alone: [bool; 8] = [false; 8]
+    for y in 0..8u64 { alone[y] = c[y * 8 + 1] | c[y * 8 + 2] | c[y * 8 + 3] | c[y * 8 + 4] | c[y * 8 + 5] | c[y * 8 + 6] | c[y * 8 + 7] == 0 }
+    let r = turn_waves(t, 1024, 11)
+    let u: [i32; 64] = [0; 64]
+    for y in 0..8u64 { for x in 0..8u64 { u[y * 8 + x] = if alone[y] { c[y * 8] * 8 } else { r[x * 8 + y] } } }
+    turn_waves(u, 524256, 20)
+}
+
+/// Turns eight columns at a time from waves into steps.
+@inline(always) @overflow(wrap)
+priv fn turn_waves(t: [i32; 64], half: i32, down: i32) -> [i32; 64] {
+    let w1: simd<i32, 8> = std.simd.i32x8.splat(22725)
+    let w2: simd<i32, 8> = std.simd.i32x8.splat(21407)
+    let w3: simd<i32, 8> = std.simd.i32x8.splat(19266)
+    let w4: simd<i32, 8> = std.simd.i32x8.splat(16383)
+    let w5: simd<i32, 8> = std.simd.i32x8.splat(12873)
+    let w6: simd<i32, 8> = std.simd.i32x8.splat(8867)
+    let w7: simd<i32, 8> = std.simd.i32x8.splat(4520)
+    let s1: simd<i32, 8> = std.simd.i32x8.load_slice(t, 8)
+    let s2: simd<i32, 8> = std.simd.i32x8.load_slice(t, 16)
+    let s3: simd<i32, 8> = std.simd.i32x8.load_slice(t, 24)
+    let s5: simd<i32, 8> = std.simd.i32x8.load_slice(t, 40)
+    let s6: simd<i32, 8> = std.simd.i32x8.load_slice(t, 48)
+    let s7: simd<i32, 8> = std.simd.i32x8.load_slice(t, 56)
+    let e0: simd<i32, 8> = std.simd.i32x8.load_slice(t, 0) * w4 + std.simd.i32x8.splat(half)
+    let e4: simd<i32, 8> = std.simd.i32x8.load_slice(t, 32) * w4
+    let p: simd<i32, 8> = s2 * w2 + s6 * w6
+    let q: simd<i32, 8> = s2 * w6 - s6 * w2
+    let a0: simd<i32, 8> = e0 + e4 + p
+    let a1: simd<i32, 8> = e0 - e4 + q
+    let a2: simd<i32, 8> = e0 - e4 - q
+    let a3: simd<i32, 8> = e0 + e4 - p
+    let b0: simd<i32, 8> = s1 * w1 + s3 * w3 + s5 * w5 + s7 * w7
+    let b1: simd<i32, 8> = s1 * w3 - s3 * w7 - s5 * w1 - s7 * w5
+    let b2: simd<i32, 8> = s1 * w5 - s3 * w1 + s5 * w7 + s7 * w3
+    let b3: simd<i32, 8> = s1 * w7 - s3 * w5 + s5 * w3 - s7 * w1
+    let d: simd<i32, 8> = std.simd.i32x8.splat(down)
+    let out: [i32; 64] = [0; 64]
+    std.simd.i32x8.store_slice((a0 + b0) >> d, mut out, 0)
+    std.simd.i32x8.store_slice((a1 + b1) >> d, mut out, 8)
+    std.simd.i32x8.store_slice((a2 + b2) >> d, mut out, 16)
+    std.simd.i32x8.store_slice((a3 + b3) >> d, mut out, 24)
+    std.simd.i32x8.store_slice((a3 - b3) >> d, mut out, 32)
+    std.simd.i32x8.store_slice((a2 - b2) >> d, mut out, 40)
+    std.simd.i32x8.store_slice((a1 - b1) >> d, mut out, 48)
+    std.simd.i32x8.store_slice((a0 - b0) >> d, mut out, 56)
+    out
+}
