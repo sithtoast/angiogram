@@ -1,6 +1,6 @@
 /// Encodes video without compression (Y4M, which most video tools can write) from the standard input.
 ///
-///   encode OUT [BITS_PER_SECOND] [h264|hevc]
+///   encode OUT [BITS_PER_SECOND] [h264|hevc] [reorder]
 namespace angiogram.examples.encode
 
 @derive(Copy)
@@ -51,12 +51,12 @@ fn write_ready(mut e: angiogram.Encoder, out: std.os.Fd, mut bytes: u64) needs {
     }
 }
 
-fn convert(path: str, bitrate: u64, codec: angiogram.Codec) needs { angiogram.Chip, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
+fn convert(path: str, bitrate: u64, codec: angiogram.Codec, reorder: bool) needs { angiogram.Chip, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
     let b = std.bytes.Bytes.new()
     let .Some(first) = next_line(mut b)? else { fail Bad { what: "there's no input" } }
     let h = read_header(first)?
     let colors: angiogram.Colors = if h.height >= 720 { .Hd } else { .Sd }
-    let e = angiogram.open_encoder(angiogram.Options { width: h.width, height: h.height, codec, layout: .I420, colors, bitrate, rate: (h.per + h.over / 2) / h.over })?
+    let e = angiogram.open_encoder(angiogram.Options { width: h.width, height: h.height, codec, layout: .I420, colors, bitrate, reorder, rate: (h.per + h.over / 2) / h.over })?
     defer e.close()
     let out = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
     defer std.sys.Fs.close_quiet(move out)
@@ -78,11 +78,11 @@ fn convert(path: str, bitrate: u64, codec: angiogram.Codec) needs { angiogram.Ch
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() == 0 { std.sys.Stdio.eprintln("usage: encode OUT [BITS_PER_SECOND] [h264|hevc]"); return 2 }
+    if args.len() == 0 { std.sys.Stdio.eprintln("usage: encode OUT [BITS_PER_SECOND] [h264|hevc] [reorder]"); return 2 }
     let bitrate: u64 = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 6000000 }
     let codec: angiogram.Codec = if args.len() > 2 && args[2] == "hevc" { .Hevc } else { .H264 }
     provide { angiogram.Chip } {
-        try { convert(args[0], bitrate, codec)?; 0 } catch {
+        try { convert(args[0], bitrate, codec, args.len() > 3 && args[3] == "reorder")?; 0 } catch {
             angiogram.Error { what, code } => { std.sys.Stdio.eprintln("encode: $what ($code)"); 1 },
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("encode: can't read or write $path"); 1 },
             Bad { what } => { std.sys.Stdio.eprintln("encode: $what"); 1 },

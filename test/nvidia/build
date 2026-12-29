@@ -1,0 +1,11 @@
+#!/bin/sh
+# Builds the made-up driver: build CC PROCESSOR FOLDER [HEADERS]
+# CC links for Linux, PROCESSOR is x86_64 or aarch64, and HEADERS is a folder with those of nv-codec-headers 11.1 to check against.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd); cc=$1; to=$3; mkdir -p "$to"
+real=""; [ $# -gt 3 ] && real="-DREAL -I$4"
+part() { n=$1; name=$2; shift 2; "$cc" --target=$processor-linux-gnu -shared -fPIC -O2 -fvisibility=hidden -Wall -Wno-unused-value $real -DPART=$n "$here/driver.c" "$@" -Wl,-soname,$name -o "$to/$name"; }
+processor=$2
+part 1 libcuda.so.1
+part 2 libnvcuvid.so.1 "$to/libcuda.so.1"
+part 3 libnvidia-encode.so.1 "$to/libcuda.so.1"

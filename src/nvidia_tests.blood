@@ -1,0 +1,33 @@
+/// What the parts for NVIDIA do by themselves, without a driver. With a made-up one, `test/nvidia` tests all of it.
+namespace angiogram
+
+test "two fields that come together are taken apart" {
+    // Headers, a first half in two slices, some more headers, and the second half.
+    let h264: Vec<u8> = [0, 0, 0, 1, 103, 1, 2, 0, 0, 1, 104, 3, 0, 0, 1, 65, 136, 9, 0, 0, 1, 65, 72, 9, 0, 0, 1, 6, 5, 0, 0, 1, 65, 200, 9]
+    assert second_field(.H264, h264) == 24
+    assert second_field(.H264, h264[..24]) == 24
+    assert second_field(.Hevc, h264) == h264.len()
+    let mpeg2: Vec<u8> = [0, 0, 1, 179, 45, 1, 224, 0, 0, 1, 0, 9, 9, 0, 0, 1, 1, 7, 7, 0, 0, 1, 0, 8, 8, 0, 0, 1, 1, 7]
+    assert second_field(.Mpeg2, mpeg2) == 19
+    assert second_field(.Mpeg2, mpeg2[..19]) == 19
+}
+
+test "MPEG-2's headers are found" {
+    let all: Vec<u8> = [0, 0, 1, 179, 45, 1, 224, 0, 0, 1, 181, 20, 0, 0, 1, 184, 0, 0, 1, 0, 9, 9]
+    let .Some(span) = mpeg2_head(all) else { assert false; return }
+    assert span == (0, 12)
+    assert mpeg2_head(all[12..]) is .None
+}
+
+test "the shape of a dot follows from that of the picture" {
+    assert dot_of_whole(16, 9, 1920, 1080) == (1, 1)
+    assert dot_of_whole(16, 9, 854, 480) == (1, 1)
+    assert dot_of_whole(16, 9, 720, 576) == (64, 45)
+    assert dot_of_whole(0, 0, 720, 576) == (1, 1)
+}
+
+test "numbers of 8 and 10 bits" {
+    let deep = deeper([16, 235])
+    assert deep.view_range(0, 4) == [0u8, 16, 0, 235]
+    assert flatter(deep).view_range(0, 2) == [16u8, 235]
+}
