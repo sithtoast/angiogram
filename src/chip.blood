@@ -25,17 +25,27 @@ pub fn find_chip() -> ChipInfo needs { Chip } fails { Error } {
     }
     let link = nvidia_link()?
     let decodes: Vec<Codec> = []
-    for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc] { if nvidia_can_decode(link, codec, 0) { decodes.push(codec) } }
+    for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc, Codec.Mpeg4, Codec.Vc1, Codec.Vp8, Codec.Vp9, Codec.Av1] { if nvidia_can_decode(link, codec, 0) { decodes.push(codec) } }
     let encodes: Vec<Codec> = []
     let trouble = "it has no encoder"
     try {
-        let session = nvidia_session(link)?
+        let session = nvidia_session(link, NVIDIA_11)?
         link.enter()
         if nvidia_has(session, NVIDIA_H264) { encodes.push(.H264) }
         if nvidia_has(session, NVIDIA_HEVC) { encodes.push(.Hevc) }
         nvidia_end(session)
         link.leave()
     } catch { Error { what, .. } => { trouble = what } }
+    // Older drivers don't know AV1, and older chips neither. That's no trouble.
+    if !encodes.is_empty() {
+        try {
+            let session = nvidia_session(link, NVIDIA_12)?
+            link.enter()
+            if nvidia_has(session, NVIDIA_AV1) { encodes.push(.Av1) }
+            nvidia_end(session)
+            link.leave()
+        } catch { Error { .. } => () }
+    }
     let name = link.name()
     link.close()
     ChipInfo { name, decodes, trouble: if encodes.is_empty() { trouble } else { "" }, encodes }

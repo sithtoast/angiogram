@@ -1,14 +1,16 @@
 /* A made-up NVIDIA driver, to test Angiogram on computers without such a chip. It's only for tests, and never part of the package.
 
    Built three times, with -DPART=1, 2 and 3, it stands in for libcuda.so.1, libnvcuvid.so.1 and libnvidia-encode.so.1.
-   It knows the sizes, places and versions of NVIDIA's definitions (version 11.1). With -DREAL and a folder with those of FFmpeg's
-   nv-codec-headers, the compiler also checks each place against them.
+   It knows the sizes, places and versions of NVIDIA's definitions (version 11.1, and 12.0 for encoding AV1). With -DREAL and a folder
+   with those of FFmpeg's nv-codec-headers, of either version, the compiler also checks each place against them.
 
    Its decoder reads headers and then makes up pictures that show their time: see `paint`. Its encoder writes real H.264, but
    without making anything smaller. Whatever a real driver might not forgive goes to the file in NVFAKE_LOG as "MISUSE".
 
    NVFAKE says what's different, as words: "nochip", "old", "nompeg2", "noencoder", "nosession", "small" (nothing over 1000 dots),
-   "nob" (no reordering), "damage" (every tenth picture is broken), "slow" (the encoder takes 5 ms for each). */
+   "nob" (no reordering), "damage" (every tenth picture is broken), "slow" (the encoder takes 5 ms for each), "older" (only decodes MPEG-2,
+   H.264 and HEVC), "eight" (only 8 bits), "nomemory" (no decoder can be made), "dies" (decoding is refused after 25 pictures), "blind"
+   (pictures can't be had after 25), "newchip" (encodes AV1, too). */
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -28,9 +30,19 @@
 #undef NvEncodeAPICreateInstance
 #define AT(T, field, place) (offsetof(T, field) == (place) ? (place) : (int)sizeof(char[offsetof(T, field) == (place) ? 1 : -1]))
 #define SIZE(T, n) (sizeof(char[sizeof(T) == (n) ? 1 : -1]) * (n))
+#if NVENCAPI_MAJOR_VERSION >= 12
+#define AT12 AT
+#define SIZES(T, n, n12) SIZE(T, n12)
+#else
+#define SIZES(T, n, n12) SIZE(T, n)
+#endif
 #else
 #define AT(T, field, place) (place)
 #define SIZE(T, n) (n)
+#define SIZES(T, n, n12) (n)
+#endif
+#ifndef AT12
+#define AT12(T, field, place) (place)
 #endif
 #define U8(p, at) (*(uint8_t *)((char *)(p) + (at)))
 #define U16(p, at) (*(uint16_t *)((char *)(p) + (at)))
@@ -41,7 +53,11 @@
 #define PTR(p, at) (*(void **)((char *)(p) + (at)))
 #define OUT __attribute__((visibility("default")))
 
-static int is(const char *what) { const char *e = getenv("NVFAKE"); return e && strstr(e, what) != NULL; }
+static int is(const char *what) {
+    const char *e = getenv("NVFAKE"); size_t n = strlen(what);
+    for (; e && (e = strstr(e, what)); e += n) if ((e == getenv("NVFAKE") || e[-1] == ' ') && (!e[n] || e[n] == ' ')) return 1;
+    return 0;
+}
 static void say(const char *kind, const char *f, ...) {
     const char *p = getenv("NVFAKE_LOG"); FILE *o = p ? fopen(p, "a") : NULL; va_list a;
     if (!o) o = stderr;
@@ -85,8 +101,12 @@ __attribute__((destructor)) static void end(void) { if (kept) MISUSE("the chip w
 typedef struct { int w, h, l, t, r, b, bits, count, output, mapped, wide, high; int seen; int64_t *times; int *state; uint8_t *shown; size_t pitch; int kind, broken; } Decoder;
 typedef struct {
     int kind, count, sent; void *about; int (*header)(void *, void *), (*coded)(void *, void *), (*shown)(void *, void *);
-    int known, w, h, l, t, r, b, bits, whole, darw, darh, light, number;
+    int known, chroma, w, h, l, t, r, b, bits, whole, darw, darh, light, number;
     int have, used[40]; struct { int index; int64_t at; int whole, top; } wait[40]; int half; int64_t half_at; int half_index; int refused;
+    /* MPEG-4 and VC-1: the last picture, which only ends when something else begins. */
+    uint8_t *late; size_t late_n; int64_t late_at; int late_key, tick_bits;
+    /* VP9 and AV1: the size of each picture that's kept. */
+    int slot_w[8], slot_h[8], series_w, series_h; struct { int small, screen, whole_moves, ids, id_bits, id_less, order, wbits, hbits, timed, tb; } s;
 } Parser;
 static int parsers, decoders;
 
@@ -129,11 +149,22 @@ static void hevc(Parser *p, const uint8_t *d, size_t n) {
     if (bit(&b)) { p->l = 2 * ue(&b); p->r -= 2 * ue(&b); p->t = 2 * ue(&b); p->b -= 2 * ue(&b); }
     p->bits = ue(&b); shape(p, 1, 1);
 }
+static void mpeg4(Parser *p, const uint8_t *d, size_t n) {
+    static const int s[6][2] = {{1,1},{1,1},{12,11},{10,11},{16,11},{40,33}}; Bits b = {d, n, 0, 0}; bits(&b, 9); int version = 1; if (bit(&b)) { version = bits(&b, 4); bits(&b, 3); }
+    int k = bits(&b, 4), w = 1, h = 1; if (k == 15) { w = bits(&b, 8); h = bits(&b, 8); } else if (k < 6) { w = s[k][0]; h = s[k][1]; }
+    if (bit(&b)) { bits(&b, 3); if (bit(&b)) { bits(&b, 32); bits(&b, 32); bits(&b, 15); } } if (bits(&b, 2)) MISUSE("MPEG-4 with shapes"); bit(&b); unsigned ticks = bits(&b, 16); bit(&b);
+    for (p->tick_bits = 1; (ticks - 1) >> p->tick_bits; p->tick_bits++) {} if (bit(&b)) bits(&b, p->tick_bits); bit(&b); p->w = bits(&b, 13); bit(&b); p->h = bits(&b, 13); bit(&b); p->whole = !bit(&b); bit(&b);
+    if (bits(&b, version == 1 ? 1 : 2)) MISUSE("MPEG-4 with pans or sprites, which chips can't"); p->l = p->t = 0; p->r = p->w; p->b = p->h; p->bits = p->light = 0; shape(p, w, h);
+}
+static void vc1(Parser *p, const uint8_t *d, size_t n) {
+    Bits b = {d, n, 0, 0}; if (bits(&b, 2) != 3) MISUSE("VC-1 of another profile"); bits(&b, 14); p->w = bits(&b, 12) * 2 + 2; p->h = bits(&b, 12) * 2 + 2; bit(&b); p->whole = !bit(&b);
+    p->l = p->t = 0; p->r = p->w; p->b = p->h; p->bits = p->light = 0; shape(p, 1, 1);
+}
 static int tell(Parser *p) {
     char f[64] = {0}; (void)SIZE(CUVIDEOFORMAT, 64);
     U32(f, AT(CUVIDEOFORMAT, codec, 0)) = p->kind; U8(f, AT(CUVIDEOFORMAT, progressive_sequence, 12)) = p->whole; U8(f, AT(CUVIDEOFORMAT, bit_depth_luma_minus8, 13)) = p->bits; U8(f, 14) = p->bits;
     U8(f, AT(CUVIDEOFORMAT, min_num_decode_surfaces, 15)) = 6; U32(f, AT(CUVIDEOFORMAT, coded_width, 16)) = (p->w + 15) / 16 * 16; U32(f, AT(CUVIDEOFORMAT, coded_height, 20)) = (p->h + 15) / 16 * 16;
-    I32(f, AT(CUVIDEOFORMAT, display_area, 24)) = p->l; I32(f, 28) = p->t; I32(f, 32) = p->r; I32(f, 36) = p->b; U32(f, AT(CUVIDEOFORMAT, chroma_format, 40)) = 1;
+    I32(f, AT(CUVIDEOFORMAT, display_area, 24)) = p->l; I32(f, 28) = p->t; I32(f, 32) = p->r; I32(f, 36) = p->b; U32(f, AT(CUVIDEOFORMAT, chroma_format, 40)) = p->chroma;
     I32(f, AT(CUVIDEOFORMAT, display_aspect_ratio, 48)) = p->darw; I32(f, 52) = p->darh; U8(f, AT(CUVIDEOFORMAT, video_signal_description, 56) + 2) = p->light;
     int n = p->header(p->about, f); p->refused = n == 0; if (n > 1) p->count = n; if (n > 40) MISUSE("%d pictures under way", n);
     NOTE("header: kind %d, %dx%d, shows %d,%d,%d,%d, %d bits: %d", p->kind, p->w, p->h, p->l, p->t, p->r, p->b, p->bits + 8, n);
@@ -153,14 +184,86 @@ static void picture(Parser *p, int64_t at, int key, int whole, int top, int fiel
         for (index = 0; index < p->count && p->used[index]; index++) {} if (index == p->count) { MISUSE("no room for another picture"); return; }
         p->used[index] = 1;
     }
+    I32(pic, AT(CUVIDPICPARAMS, PicWidthInMbs, 0)) = (p->w + 15) / 16; I32(pic, AT(CUVIDPICPARAMS, FrameHeightInMbs, 4)) = (p->h + 15) / 16;
     I32(pic, AT(CUVIDPICPARAMS, CurrPicIdx, 8)) = index; I32(pic, AT(CUVIDPICPARAMS, field_pic_flag, 12)) = field; I32(pic, AT(CUVIDPICPARAMS, second_field, 20)) = second; I32(pic, AT(CUVIDPICPARAMS, intra_pic_flag, 60)) = key;
     /* A real one has no time in here. This one paints it. */
     I64(pic, 4272) = at; U32(pic, AT(CUVIDPICPARAMS, nBitstreamDataLen, 24)) = n; PTR(pic, AT(CUVIDPICPARAMS, pBitstreamData, 32)) = (void *)d;
-    if (p->coded(p->about, pic) == 0) MISUSE("a picture wasn't taken");
+    if (p->coded(p->about, pic) == 0) { if (p->kind < 9) MISUSE("a picture wasn't taken"); p->used[index] = 0; p->refused = 1; return; }
     p->half = field && !second; p->half_index = index; p->half_at = at;
     if (field && !second) return;
     p->wait[p->have].index = index; p->wait[p->have].at = at; p->wait[p->have].whole = whole; p->wait[p->have++].top = top;
     if (p->kind == 1) while (p->have > 1) show(p);
+}
+/* These come without marks: a packet has one picture to show, and perhaps some that are never shown. */
+static void whole_one(Parser *p, int64_t at, int key, int shown, int w, int h, const uint8_t *d, size_t n) {
+    int new = !p->known || w != p->w || h != p->h; p->w = p->r = w; p->h = p->b = h; p->whole = 1; p->darw = w; p->darh = h;
+    /* Not every reader says when the size changes without a keyframe: this one does for VP9, but not for AV1. */
+    if (new && (key || p->kind != 11)) { while (p->have) show(p); p->known = 1; tell(p); }
+    if (!p->known) { MISUSE("a picture before the headers"); return; } if (p->refused) return;
+    picture(p, at, key, 1, 1, 0, d, n); if (p->refused || !p->have) return;
+    if (shown) while (p->have) show(p); else { p->used[p->wait[--p->have].index] = 0; NOTE("a hidden picture"); }
+}
+static void vp8(Parser *p, int64_t at, const uint8_t *d, size_t n) { int key = !(d[0] & 1); p->bits = 0; p->chroma = 1; whole_one(p, at, key, d[0] >> 4 & 1, key ? (d[6] | d[7] << 8) & 16383 : p->w, key ? (d[8] | d[9] << 8) & 16383 : p->h, d, n); }
+static void vp9(Parser *p, int64_t at, const uint8_t *d, size_t n) {
+    uint8_t last = d[n - 1]; int count = 1, bytes = 0; size_t size = 0; if ((last & 0xe0) == 0xc0) { count = (last & 7) + 1; bytes = (last >> 3 & 3) + 1; size = 2 + count * bytes; if (n < size || d[n - size] != last) { count = 1; size = 0; } }
+    const uint8_t *f = d; for (int i = 0; i < count; i++) {
+        size_t m = size ? 0 : n; for (int k = 0; size && k < bytes; k++) m |= (size_t)d[n - size + 1 + i * bytes + k] << 8 * k; if (!m) continue;
+        Bits b = {f, m, 0, 0}; b.zeros = -1000000; bits(&b, 2); int profile = bit(&b); profile |= bit(&b) << 1; if (profile == 3) bit(&b);
+        if (bit(&b)) { int k = bits(&b, 3); NOTE("a picture again"); whole_one(p, at, 0, 1, p->slot_w[k], p->slot_h[k], f, m); f += m; continue; }
+        int key = !bit(&b), shown = bit(&b), sturdy = bit(&b), w = p->w, h = p->h, renews = 255;
+        if (key) { bits(&b, 24); p->bits = 0; if (profile >= 2) p->bits = bit(&b) ? 4 : 2; int c = bits(&b, 3); p->chroma = 1; if (c != 7) { bit(&b); if (profile & 1) p->chroma = bits(&b, 2) == 0 ? 3 : 2; } else p->chroma = 3; if (c == 7 || profile & 1) bit(&b); w = bits(&b, 16) + 1; h = bits(&b, 16) + 1; }
+        else { int alone = shown ? 0 : bit(&b); if (!sturdy) bits(&b, 2);
+            if (alone) { bits(&b, 24); if (profile) MISUSE("the made-up driver can't read this picture"); renews = bits(&b, 8); w = bits(&b, 16) + 1; h = bits(&b, 16) + 1; }
+            else { renews = bits(&b, 8); int refs[3], got = 0; for (int k = 0; k < 3; k++) { refs[k] = bits(&b, 3); bit(&b); } for (int k = 0; k < 3 && !got; k++) if ((got = bit(&b))) { w = p->slot_w[refs[k]]; h = p->slot_h[refs[k]]; } if (!got) { w = bits(&b, 16) + 1; h = bits(&b, 16) + 1; } } }
+        for (int k = 0; k < 8; k++) if (renews >> k & 1) { p->slot_w[k] = w; p->slot_h[k] = h; }
+        whole_one(p, at, key, shown, w, h, f, m); f += m;
+    }
+}
+static void av1(Parser *p, int64_t at, const uint8_t *d, size_t n) {
+    size_t i = 0; while (i < n) {
+        int what = d[i] >> 3 & 15, more = d[i] >> 2 & 1, sized = d[i] >> 1 & 1; i += 1 + more; size_t m = n - i; if (sized) { m = 0; for (int k = 0; k < 8; k++) { int x = d[i++]; m |= (size_t)(x & 127) << 7 * k; if (x < 128) break; } }
+        Bits b = {d + i, m, 0, 0}; b.zeros = -1000000; const uint8_t *f = d + i; i += m;
+        if (what == 1) {
+            int profile = bits(&b, 3); bit(&b); p->s.small = bit(&b); p->s.timed = 0; if (p->s.small) bits(&b, 5); else {
+                if (bit(&b)) { bits(&b, 32); bits(&b, 32); if (bit(&b)) ue(&b); p->s.timed = bit(&b); if (p->s.timed) MISUSE("the made-up driver can't read this series"); }
+                int waits = bit(&b), points = bits(&b, 5) + 1; for (int k = 0; k < points; k++) { bits(&b, 12); if (bits(&b, 5) > 7) bit(&b); if (waits && bit(&b)) bits(&b, 4); } }
+            p->s.wbits = bits(&b, 4) + 1; p->s.hbits = bits(&b, 4) + 1; p->series_w = bits(&b, p->s.wbits) + 1; p->series_h = bits(&b, p->s.hbits) + 1; p->s.ids = p->s.small ? 0 : bit(&b); if (p->s.ids) { p->s.id_less = bits(&b, 4) + 2; p->s.id_bits = bits(&b, 3) + 1 + p->s.id_less; }
+            bits(&b, 3); p->s.screen = p->s.whole_moves = 2; p->s.order = 0; if (!p->s.small) { bits(&b, 4); int o = bit(&b); if (o) bits(&b, 2); p->s.screen = bit(&b) ? 2 : bit(&b); p->s.whole_moves = !p->s.screen || bit(&b) ? 2 : bit(&b); if (o) p->s.order = bits(&b, 3) + 1; }
+            bits(&b, 3); int high = bit(&b), twelve = profile == 2 && high && bit(&b), gray = profile != 1 && bit(&b); p->bits = twelve ? 4 : high ? 2 : 0; p->chroma = gray ? 0 : profile == 0 ? 1 : 3; if (bit(&b)) { bits(&b, 8); p->light = bits(&b, 8); bits(&b, 8); }
+        } else if (what == 3 || what == 6) {
+            int type = 0, shown = 1, sturdy = 1, w = p->series_w, h = p->series_h, renews = 255;
+            if (!p->s.small) {
+                if (bit(&b)) { int k = bits(&b, 3); NOTE("a picture again"); whole_one(p, at, 0, 1, p->slot_w[k], p->slot_h[k], f, m); continue; }
+                type = bits(&b, 2); shown = bit(&b); if (!shown) bit(&b); sturdy = type == 3 || (type == 0 && shown) || bit(&b); }
+            bit(&b); int screen = p->s.screen == 2 ? bit(&b) : p->s.screen; if (screen && p->s.whole_moves == 2) bit(&b); if (p->s.ids) bits(&b, p->s.id_bits);
+            int other = type == 3 ? 1 : p->s.small ? 0 : bit(&b); bits(&b, p->s.order); if (!(type == 0 || type == 2 || sturdy)) bits(&b, 3);
+            if (!(type == 3 || (type == 0 && shown))) renews = bits(&b, 8);
+            if ((type & 1 || renews != 255) && sturdy && p->s.order) for (int k = 0; k < 8; k++) if (bit(&b)) bits(&b, p->s.order);
+            int got = 0; if (type & 1) { int brief = p->s.order ? bit(&b) : 0, refs[7]; if (brief) MISUSE("the made-up driver can't read this picture"); for (int k = 0; k < 7; k++) { refs[k] = bits(&b, 3); if (p->s.ids) bits(&b, p->s.id_less); } if (other && !sturdy) for (int k = 0; k < 7 && !got; k++) if ((got = bit(&b))) { w = p->slot_w[refs[k]]; h = p->slot_h[refs[k]]; } }
+            if (other && !got) { w = bits(&b, p->s.wbits) + 1; h = bits(&b, p->s.hbits) + 1; }
+            for (int k = 0; k < 8; k++) if (renews >> k & 1) { p->slot_w[k] = w; p->slot_h[k] = h; }
+            whole_one(p, at, type == 0, shown, w, h, f, m);
+        }
+    }
+}
+/* The picture before this ends here. */
+static void late(Parser *p) { if (!p->late) return; if (p->known && !p->refused) picture(p, p->late_at, p->late_key, p->whole, 1, 0, p->late, p->late_n); free(p->late); p->late = NULL; }
+/* MPEG-4 and VC-1. */
+static void marked(Parser *p, int64_t at, const uint8_t *d, size_t n) {
+    int pictures = 0, key = 0, new = 0; size_t i = 0; late(p); Parser was = *p;
+    while (i + 4 <= n) {
+        if (d[i] || d[i + 1] || d[i + 2] != 1) { i++; continue; }
+        size_t e = i + 3; while (e < n && !(e + 3 <= n && !d[e] && !d[e + 1] && d[e + 2] == 1)) e++;
+        const uint8_t *s = d + i + 3; size_t m = e - i - 3; i = e;
+        if (p->kind == 2 && s[0] >= 0x20 && s[0] <= 0x2f) { mpeg4(p, s + 1, m - 1); new = 1; }
+        if (p->kind == 2 && s[0] == 0xb6) { pictures++; key = s[1] >> 6 == 0; Bits b = {s + 1, m - 1, 2, 0}; while (bit(&b)) {} bit(&b); bits(&b, p->tick_bits); bit(&b); if (!bit(&b)) MISUSE("a picture with nothing in it"); }
+        if (p->kind == 3 && s[0] == 15) { vc1(p, s + 1, m - 1); new = 1; }
+        if (p->kind == 3 && s[0] == 13) { pictures++; key = 0; }
+    }
+    p->chroma = 1; if (pictures != 1) MISUSE("a packet with %d pictures", pictures);
+    if (new && (!was.known || was.w != p->w || was.h != p->h)) { while (p->have) show(p); p->known = 1; tell(p); }
+    if (!p->known) { MISUSE("a picture before the headers"); return; }
+    p->late = malloc(n); memcpy(p->late, d, n); p->late_n = n; p->late_at = at; p->late_key = key;
 }
 OUT int cuvidCreateVideoParser(void **out, const char *w) {
     (void)SIZE(CUVIDPARSERPARAMS, 136); Parser *p = calloc(1, sizeof *p);
@@ -168,14 +271,15 @@ OUT int cuvidCreateVideoParser(void **out, const char *w) {
     p->header = PTR(w, AT(CUVIDPARSERPARAMS, pfnSequenceCallback, 48)); p->coded = PTR(w, AT(CUVIDPARSERPARAMS, pfnDecodePicture, 56)); p->shown = PTR(w, AT(CUVIDPARSERPARAMS, pfnDisplayPicture, 64));
     if (U32(w, AT(CUVIDPARSERPARAMS, ulClockRate, 8)) != 90000 || U32(w, AT(CUVIDPARSERPARAMS, ulErrorThreshold, 12)) != 100 || U32(w, AT(CUVIDPARSERPARAMS, ulMaxDisplayDelay, 16)) != 0) MISUSE("other settings for the reader than expected");
     for (int i = 72; i < 136; i += 8) if (U64(w, i)) MISUSE("something is set in the reader's settings that's reserved");
-    parsers++; *out = p; return 0;
+    p->chroma = 1; parsers++; *out = p; return 0;
 }
-OUT int cuvidDestroyVideoParser(Parser *p) { parsers--; free(p); return 0; }
+OUT int cuvidDestroyVideoParser(Parser *p) { parsers--; free(p->late); free(p); return 0; }
 OUT int cuvidParseVideoData(Parser *p, const char *k) {
     (void)SIZE(CUVIDSOURCEDATAPACKET, 32); check_context("cuvidParseVideoData");
     unsigned long how = U64(k, 0); size_t n = U64(k, AT(CUVIDSOURCEDATAPACKET, payload_size, 8)); const uint8_t *d = PTR(k, AT(CUVIDSOURCEDATAPACKET, payload, 16)); int64_t at = I64(k, AT(CUVIDSOURCEDATAPACKET, timestamp, 24));
-    if (how & 1) { if (n) MISUSE("data at the end"); while (p->have) show(p); p->shown(p->about, NULL); p->known = 0; return 0; }
-    if (how != 10) MISUSE("a packet with flags %lu", how);
+    if (how & 1) { if (n) MISUSE("data at the end"); late(p); while (p->have) show(p); p->shown(p->about, NULL); p->known = 0; return 0; }
+    int loose = p->kind == 2 || p->kind == 3 || p->kind >= 9; if (how != (loose ? 2 : 10)) MISUSE("a packet with flags %lu", how);
+    if (loose) { if (!n) { MISUSE("an empty packet"); return 0; } if (p->kind < 9) marked(p, at, d, n); else if (p->kind == 9) vp8(p, at, d, n); else if (p->kind == 10) vp9(p, at, d, n); else av1(p, at, d, n); return 0; }
     int pictures = 0, key = 0, whole = p->whole, top = 1, field = 0, repeat = 0; size_t i = 0;
     while (i + 4 <= n) {
         if (d[i] || d[i + 1] || d[i + 2] != 1) { i++; continue; }
@@ -204,12 +308,13 @@ OUT int cuvidParseVideoData(Parser *p, const char *k) {
 OUT int cuvidGetDecoderCaps(char *c) {
     (void)SIZE(CUVIDDECODECAPS, 88); check_context("cuvidGetDecoderCaps");
     int kind = U32(c, 0), chroma = U32(c, AT(CUVIDDECODECAPS, eChromaFormat, 4)), more = U32(c, AT(CUVIDDECODECAPS, nBitDepthMinus8, 8));
-    int yes = chroma == 1 && ((kind == 1 && !more && !is("nompeg2")) || (kind == 4 && !more) || (kind == 8 && more <= 4)), most = is("small") ? 1000 : 4096;
+    int yes = chroma == 1 && ((kind == 1 && !more && !is("nompeg2")) || (kind == 4 && !more) || (kind == 8 && more <= 4) || (!is("older") && (((kind == 2 || kind == 3 || kind == 9) && !more) || (kind == 10 && more <= 4) || (kind == 11 && more <= 2)))) && !(more && is("eight")), most = is("small") ? 1000 : 4096;
     U8(c, AT(CUVIDDECODECAPS, bIsSupported, 24)) = yes; U16(c, AT(CUVIDDECODECAPS, nOutputFormatMask, 26)) = yes ? (more ? 3 : 1) : 0;
-    U32(c, AT(CUVIDDECODECAPS, nMaxWidth, 28)) = most; U32(c, AT(CUVIDDECODECAPS, nMaxHeight, 32)) = most; U32(c, AT(CUVIDDECODECAPS, nMaxMBCount, 36)) = most * most / 256; return 0;
+    U32(c, AT(CUVIDDECODECAPS, nMaxWidth, 28)) = most; U32(c, AT(CUVIDDECODECAPS, nMaxHeight, 32)) = most; U32(c, AT(CUVIDDECODECAPS, nMaxMBCount, 36)) = most * most / 256;
+    U16(c, AT(CUVIDDECODECAPS, nMinWidth, 40)) = kind >= 10 ? 128 : 48; U16(c, AT(CUVIDDECODECAPS, nMinHeight, 42)) = kind >= 10 ? 128 : 16; return 0;
 }
 OUT int cuvidCreateDecoder(Decoder **out, const char *w) {
-    (void)SIZE(CUVIDDECODECREATEINFO, 176); check_context("cuvidCreateDecoder"); Decoder *d = calloc(1, sizeof *d);
+    (void)SIZE(CUVIDDECODECREATEINFO, 176); check_context("cuvidCreateDecoder"); if (is("nomemory")) return 2; Decoder *d = calloc(1, sizeof *d);
 #define W(f, at) U64(w, AT(CUVIDDECODECREATEINFO, f, at))
     d->w = W(ulWidth, 0); d->h = W(ulHeight, 8); d->count = W(ulNumDecodeSurfaces, 16); d->kind = U32(w, AT(CUVIDDECODECREATEINFO, CodecType, 24)); d->bits = W(bitDepthMinus8, 40); d->output = U32(w, AT(CUVIDDECODECREATEINFO, OutputFormat, 88));
     int a = AT(CUVIDDECODECREATEINFO, display_area, 80); d->l = U16(w, a); d->t = U16(w, a + 2); d->r = U16(w, a + 4); d->b = U16(w, a + 6); d->wide = W(ulTargetWidth, 96); d->high = W(ulTargetHeight, 104);
@@ -224,14 +329,15 @@ OUT int cuvidCreateDecoder(Decoder **out, const char *w) {
 OUT int cuvidDestroyDecoder(Decoder *d) { check_context("cuvidDestroyDecoder"); if (d->mapped) MISUSE("a decoder ends while its picture is looked at"); NOTE("decoder: %d pictures", d->seen); free(d->times); free(d->state); free(d->shown); free(d); decoders--; return 0; }
 OUT int cuvidDecodePicture(Decoder *d, const char *p) {
     check_context("cuvidDecodePicture"); int i = I32(p, 8); if (i < 0 || i >= d->count) { MISUSE("picture %d of %d", i, d->count); return 1; }
-    if (!U32(p, 24) || !PTR(p, 32)) MISUSE("a picture without data");
+    if (!U32(p, 24) || !PTR(p, 32)) MISUSE("a picture without data"); if (is("dies") && d->seen >= 25) { NOTE("refuses to decode"); return 999; }
+    if (I32(p, 0) != (d->w + 15) / 16) MISUSE("a picture of another size than the decoder's");
     d->times[i] = I64(p, 4272); if (!I32(p, 20)) d->seen++; d->state[i] = is("damage") && d->seen % 10 == 0 ? 8 : 2; return 0;
 }
 OUT int cuvidGetDecodeStatus(Decoder *d, int i, char *s) { (void)SIZE(CUVIDGETDECODESTATUS, 192); check_context("cuvidGetDecodeStatus"); U32(s, 0) = d->state[i]; return 0; }
 /* The brightness of a dot at x, y is 16 + (x + 2 y + time / 100) % 200, and its colours are 16 + (x / 2 + time / 100) % 200 and 16 + (y / 2 + time / 100) % 200. */
 static void put(uint8_t *to, size_t x, int v, int deep) { if (deep) { to[2 * x] = (v & 3) << 6; to[2 * x + 1] = v; } else to[x] = v; }
 OUT int cuvidMapVideoFrame64(Decoder *d, int i, uint64_t *at, unsigned *pitch, const char *how) {
-    (void)SIZE(CUVIDPROCPARAMS, 264); check_context("cuvidMapVideoFrame"); if (d->mapped) { MISUSE("two pictures at once"); return 1; } if (i < 0 || i >= d->count) { MISUSE("a wrong picture"); return 1; }
+    (void)SIZE(CUVIDPROCPARAMS, 264); check_context("cuvidMapVideoFrame"); if (d->mapped) { MISUSE("two pictures at once"); return 1; } if (i < 0 || i >= d->count) { MISUSE("a wrong picture"); return 1; } if (is("blind") && d->seen >= 25) { NOTE("refuses to show"); return 999; }
     for (int k = 16; k < 264; k += 8) if (U64(how, k)) MISUSE("something is set for a picture at %d", k);
     int64_t n = d->times[i] / 100; if (n < 0) n = 0; memset(d->shown, 0xAA, d->pitch * d->high * 3 / 2);
     for (int y = 0; y < d->high; y++) for (int x = 0; x < d->wide; x++) put(d->shown + y * d->pitch, x, 16 + (x + 2 * y + n) % 200, d->output);
@@ -244,14 +350,15 @@ __attribute__((destructor)) static void end(void) { if (parsers || decoders) MIS
 
 #if PART == 3
 typedef struct { uint32_t a; uint16_t b, c; uint8_t d[8]; } Id;
-static const Id H264 = {0x6bc82762, 0x4e63, 0x4ca4, {0xaa, 0x85, 0x1e, 0x50, 0xf3, 0x21, 0xf6, 0xbf}}, HEVC = {0x790cdc88, 0x4522, 0x4d7b, {0x94, 0x25, 0xbd, 0xa9, 0x97, 0x5f, 0x76, 0x03}};
+static const Id H264 = {0x6bc82762, 0x4e63, 0x4ca4, {0xaa, 0x85, 0x1e, 0x50, 0xf3, 0x21, 0xf6, 0xbf}}, AV1 = {0x0a352289, 0x0aa7, 0x4759, {0x86, 0x2d, 0x5d, 0x15, 0xcd, 0x16, 0xd2, 0x54}}, HEVC = {0x790cdc88, 0x4522, 0x4d7b, {0x94, 0x25, 0xbd, 0xa9, 0x97, 0x5f, 0x76, 0x03}};
 static const Id HIGH = {0xe7cbc309, 0x4f7a, 0x4b89, {0xaf, 0x2a, 0xd5, 0x37, 0xc9, 0x2b, 0xe3, 0x10}}, MAIN = {0xb514c39a, 0xb55b, 0x40fa, {0x87, 0x8f, 0xf1, 0x25, 0x3b, 0x4d, 0xfd, 0xec}};
+static const Id AV1_MAIN = {0x5f2a39f5, 0xf14e, 0x4f95, {0x9a, 0x9e, 0xb7, 0x6d, 0x56, 0x8f, 0xcf, 0x97}};
 static const Id P4 = {0x90a7b826, 0xdf06, 0x4862, {0xb9, 0xd2, 0xcd, 0x6d, 0x73, 0xa0, 0x86, 0x81}};
 static int same(const void *a, const Id *b) { return !memcmp(a, b, 16); }
 typedef struct { uint8_t *d; size_t pitch; int open, busy; } In;
 typedef struct { uint8_t *d; size_t n; int state, type, open; int64_t at; } Out; /* state: 0 empty, 1 waits for others, 2 done */
 typedef struct {
-    int ready, hevc, w, h, gop, between, repeat, sarw, sarh, prim, trc, mat, rate, since, frame, poc, idr, first, ins, outs; long count;
+    int ready, newer, av1, hevc, w, h, gop, between, repeat, sarw, sarh, prim, trc, mat, rate, since, frame, poc, idr, first, ins, outs; long count;
     struct { uint8_t *pic; int64_t at; int key; } held[4]; int have; Out *line[16]; int lined;
 } Session;
 static int sessions; static char mistake[200];
@@ -259,53 +366,61 @@ static int sessions; static char mistake[200];
 static int check_context(const char *f) { if (!nvfake_current()) MISUSE("%s without a context", f); return 0; }
 #define V1(s) (11u | 1u << 24 | (s) << 16 | 7u << 28)
 #define V2(s) (V1(s) | 1u << 31)
+/* The same for a session of version 12.0. */
+#define N1(s) (12u | (s) << 16 | 7u << 28)
+#define N2(s) (N1(s) | 1u << 31)
+#define VERSION(old, new) (s->newer ? (new) : (old))
 
 static int open_session(const char *w, void **out) {
     (void)SIZE(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, 1552); check_context("OpenEncodeSessionEx"); *out = NULL;
-    if (U32(w, 0) != V1(1)) { MISUSE("version of the session %x", U32(w, 0)); return 15; }
-    if (U32(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, deviceType, 4)) != 1 || !PTR(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, device, 8)) || U32(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, apiVersion, 24)) != 16777227) { MISUSE("a wrong device or version"); return 4; }
-    Session *s = calloc(1, sizeof *s); sessions++; *out = s; if (is("nosession")) return 10; return 0;
+    int newer = U32(w, 0) == N1(1); if (!newer && U32(w, 0) != V1(1)) { MISUSE("version of the session %x", U32(w, 0)); return 15; }
+    if (U32(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, deviceType, 4)) != 1 || !PTR(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, device, 8)) || U32(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, apiVersion, 24)) != (newer ? 12 : 16777227)) { MISUSE("a wrong device or version"); return 4; }
+    Session *s = calloc(1, sizeof *s); s->newer = newer; sessions++; *out = s; if (is("nosession")) return 10; return 0;
 }
-static int guid_count(Session *s, uint32_t *n) { (void)s; *n = is("noencoder") ? 0 : 2; return 0; }
-static int guids(Session *s, Id *all, uint32_t room, uint32_t *n) { (void)s; if (room < 2) return 12; all[0] = HEVC; all[1] = H264; *n = 2; return 0; }
+static int guid_count(Session *s, uint32_t *n) { *n = is("noencoder") ? 0 : 2 + (s->newer && is("newchip")); return 0; }
+static int guids(Session *s, Id *all, uint32_t room, uint32_t *n) { if (room < 2) return 12; all[0] = HEVC; all[1] = H264; *n = 2; if (s->newer && is("newchip")) { if (room < 3) return 12; all[2] = AV1; *n = 3; } return 0; }
 static int caps(Session *s, Id kind, const char *ask, int *v) {
-    (void)s; (void)SIZE(NV_ENC_CAPS_PARAM, 256); if (U32(ask, 0) != V1(1)) { MISUSE("version of the question"); return 15; } if (!same(&kind, &H264) && !same(&kind, &HEVC)) MISUSE("asks about something unknown");
+    (void)SIZE(NV_ENC_CAPS_PARAM, 256); if (U32(ask, 0) != VERSION(V1(1), N1(1))) { MISUSE("version of the question"); return 15; } if (!same(&kind, &H264) && !same(&kind, &HEVC) && !(s->newer && same(&kind, &AV1))) MISUSE("asks about something unknown");
     switch (U32(ask, AT(NV_ENC_CAPS_PARAM, capsToQuery, 4))) { case 0: *v = same(&kind, &HEVC) || is("nob") ? 0 : 4; break; case 16: case 17: *v = is("small") ? 1000 : 4096; break; default: MISUSE("asks something else"); } return 0;
 }
 static int preset(Session *s, Id kind, Id which, uint32_t tuning, char *p) {
-    (void)s; (void)SIZE(NV_ENC_PRESET_CONFIG, 5128); (void)SIZE(NV_ENC_CONFIG, 3584); if (!same(&kind, &H264) && !same(&kind, &HEVC)) MISUSE("settings for something unknown"); if (!same(&which, &P4) || tuning != 1) MISUSE("a wrong preset");
-    if (U32(p, 0) != V2(4) || U32(p, 8) != V2(7)) { MISUSE("versions of the preset %x %x", U32(p, 0), U32(p, 8)); return 15; }
+    (void)SIZE(NV_ENC_PRESET_CONFIG, 5128); (void)SIZE(NV_ENC_CONFIG, 3584); if (!same(&kind, &H264) && !same(&kind, &HEVC) && !(s->newer && same(&kind, &AV1))) MISUSE("settings for something unknown"); if (!same(&which, &P4) || tuning != 1) MISUSE("a wrong preset");
+    if (U32(p, 0) != VERSION(V2(4), N2(4)) || U32(p, 8) != VERSION(V2(7), N2(8))) { MISUSE("versions of the preset %x %x", U32(p, 0), U32(p, 8)); return 15; }
     char *c = p + AT(NV_ENC_PRESET_CONFIG, presetCfg, 8), *r = c + AT(NV_ENC_CONFIG, rcParams, 40); U32(c, AT(NV_ENC_CONFIG, gopLength, 20)) = 250; U32(c, AT(NV_ENC_CONFIG, frameIntervalP, 24)) = 1; U32(c, AT(NV_ENC_CONFIG, frameFieldMode, 32)) = 1;
     /* Some that have to be switched off again. */
-    U32(r, 36) = 1 << 5; U16(r, AT(NV_ENC_RC_PARAMS, lookaheadDepth, 90)) = 16; char *o = c + AT(NV_ENC_CONFIG, encodeCodecConfig, 168); if (same(&kind, &H264)) U32(o, 0) = 1 << 6; else U32(o, 16) = 1 << 4 | 1 << 9; return 0;
+    U32(r, 36) = 1 << 5; U16(r, AT(NV_ENC_RC_PARAMS, lookaheadDepth, 90)) = 16; char *o = c + AT(NV_ENC_CONFIG, encodeCodecConfig, 168); if (same(&kind, &AV1)) U32(o, 16) = 1 << 4 | 1 << 8 | 1 << 9; else if (same(&kind, &H264)) U32(o, 0) = 1 << 6; else U32(o, 16) = 1 << 4 | 1 << 9; return 0;
 }
 static int initialize(Session *s, const char *i) {
-    (void)SIZE(NV_ENC_INITIALIZE_PARAMS, 1808); check_context("InitializeEncoder"); if (U32(i, 0) != V2(5)) { MISUSE("version of the settings"); return 15; }
+    (void)SIZE(NV_ENC_INITIALIZE_PARAMS, 1808); check_context("InitializeEncoder"); if (U32(i, 0) != VERSION(V2(5), N2(5))) { MISUSE("version of the settings"); return 15; }
 #define I(f, at) U32(i, AT(NV_ENC_INITIALIZE_PARAMS, f, at))
-    const char *kind = i + AT(NV_ENC_INITIALIZE_PARAMS, encodeGUID, 4), *c = PTR(i, AT(NV_ENC_INITIALIZE_PARAMS, encodeConfig, 88)); s->hevc = same(kind, &HEVC); if (!s->hevc && !same(kind, &H264)) MISUSE("encodes something unknown");
+    const char *kind = i + AT(NV_ENC_INITIALIZE_PARAMS, encodeGUID, 4), *c = PTR(i, AT(NV_ENC_INITIALIZE_PARAMS, encodeConfig, 88)); s->hevc = same(kind, &HEVC); s->av1 = same(kind, &AV1); if (!s->hevc && !(s->av1 && s->newer) && !same(kind, &H264)) MISUSE("encodes something unknown");
     if (!same(i + AT(NV_ENC_INITIALIZE_PARAMS, presetGUID, 20), &P4) || I(tuningInfo, 136) != 1 || I(enablePTD, 64) != 1 || I(enableEncodeAsync, 60) || I(frameRateDen, 56) != 1) MISUSE("other settings than expected");
     s->w = I(encodeWidth, 36); s->h = I(encodeHeight, 40); s->rate = I(frameRateNum, 52); if (I(maxEncodeWidth, 96) != (unsigned)s->w || I(maxEncodeHeight, 100) != (unsigned)s->h) MISUSE("a wrong most size");
-    if (!c || U32(c, 0) != V2(7)) { MISUSE("version of the configuration"); return 15; }
-    if (!same(c + AT(NV_ENC_CONFIG, profileGUID, 4), s->hevc ? &MAIN : &HIGH)) MISUSE("a wrong profile");
+    if (!c || U32(c, 0) != VERSION(V2(7), N2(8))) { MISUSE("version of the configuration"); return 15; }
+    if (!same(c + AT(NV_ENC_CONFIG, profileGUID, 4), s->av1 ? &AV1_MAIN : s->hevc ? &MAIN : &HIGH)) MISUSE("a wrong profile");
     const char *r = c + AT(NV_ENC_CONFIG, rcParams, 40), *o = c + AT(NV_ENC_CONFIG, encodeCodecConfig, 168); s->gop = U32(c, 20); s->between = U32(c, 24) - 1;
     if (U32(c, 32) != 1 || U32(r, AT(NV_ENC_RC_PARAMS, rateControlMode, 4)) != 1 || !(U32(r, 36) & 8) || U32(r, 36) & 32 || U16(r, 90)) MISUSE("another control of the bitrate than expected");
     unsigned a = U32(r, AT(NV_ENC_RC_PARAMS, averageBitRate, 20)), m = U32(r, AT(NV_ENC_RC_PARAMS, maxBitRate, 24)), v = U32(r, AT(NV_ENC_RC_PARAMS, vbvBufferSize, 28)); if (m < a || v < a || !a) MISUSE("bitrates %u %u %u", a, m, v);
-    const char *u; if (s->hevc) { if (U32(o, 16) != (1 << 9 | 1 << 7)) MISUSE("bits of HEVC %x", U32(o, 16)); if (U32(o, AT(NV_ENC_CONFIG_HEVC, idrPeriod, 20)) != (unsigned)s->gop) MISUSE("another idrPeriod"); u = o + AT(NV_ENC_CONFIG_HEVC, hevcVUIParameters, 64); s->repeat = 1; if (s->between) MISUSE("reordering that this chip can't"); }
+    const char *u; if (s->av1) {
+        if (U32(o, 16) != (1 << 5 | 1 << 7)) MISUSE("bits of AV1 %x", U32(o, 16)); if (U32(o, AT12(NV_ENC_CONFIG_AV1, idrPeriod, 20)) != (unsigned)s->gop) MISUSE("another idrPeriod"); if (s->between) MISUSE("reordering for AV1"); s->repeat = 1;
+        if (AT12(NV_ENC_CONFIG_AV1, colorPrimaries, 68) != 44 + 24 || AT12(NV_ENC_CONFIG_AV1, transferCharacteristics, 72) != 44 + 28 || AT12(NV_ENC_CONFIG_AV1, matrixCoefficients, 76) != 44 + 32 || U32(o, AT12(NV_ENC_CONFIG_AV1, colorRange, 80))) MISUSE("other colours for AV1"); u = o + 44;
+    } else if (s->hevc) { if (U32(o, 16) != (1 << 9 | 1 << 7)) MISUSE("bits of HEVC %x", U32(o, 16)); if (U32(o, AT(NV_ENC_CONFIG_HEVC, idrPeriod, 20)) != (unsigned)s->gop) MISUSE("another idrPeriod"); u = o + AT(NV_ENC_CONFIG_HEVC, hevcVUIParameters, 64); s->repeat = 1; if (s->between) MISUSE("reordering that this chip can't"); }
     else { if (U32(o, 0) != 1 << 12) MISUSE("bits of H.264 %x", U32(o, 0)); if (U32(o, AT(NV_ENC_CONFIG_H264, idrPeriod, 8)) != (unsigned)s->gop) MISUSE("another idrPeriod"); u = o + AT(NV_ENC_CONFIG_H264, h264VUIParameters, 72); s->repeat = 1; }
-    if (U32(u, AT(NV_ENC_CONFIG_H264_VUI_PARAMETERS, videoSignalTypePresentFlag, 8)) != 1 || U32(u, AT(NV_ENC_CONFIG_H264_VUI_PARAMETERS, colourDescriptionPresentFlag, 20)) != 1 || U32(u, AT(NV_ENC_CONFIG_H264_VUI_PARAMETERS, videoFullRangeFlag, 16))) MISUSE("no colours");
+    if (s->av1) { for (int k = 0; k < 24; k += 4) if (U32(u, k)) MISUSE("something is set for AV1 at %d", 44 + k); }
+    else if (U32(u, AT(NV_ENC_CONFIG_H264_VUI_PARAMETERS, videoSignalTypePresentFlag, 8)) != 1 || U32(u, AT(NV_ENC_CONFIG_H264_VUI_PARAMETERS, colourDescriptionPresentFlag, 20)) != 1 || U32(u, AT(NV_ENC_CONFIG_H264_VUI_PARAMETERS, videoFullRangeFlag, 16))) MISUSE("no colours");
     s->prim = U32(u, AT(NV_ENC_CONFIG_H264_VUI_PARAMETERS, colourPrimaries, 24)); s->trc = U32(u, AT(NV_ENC_CONFIG_H264_VUI_PARAMETERS, transferCharacteristics, 28)); s->mat = U32(u, AT(NV_ENC_CONFIG_H264_VUI_PARAMETERS, colourMatrix, 32));
     long x = (long)I(darWidth, 44) * s->h, y = (long)I(darHeight, 48) * s->w; if (!x || !y) { MISUSE("no shape"); x = y = 1; } long p = x, q = y; while (q) { long t = p % q; p = q; q = t; } s->sarw = x / p; s->sarh = y / p;
     if (s->w > (is("small") ? 1000 : 4096)) WRONG(8, "too wide");
-    s->ready = 1; NOTE("encoder: %s, %dx%d, dots %d:%d, %u bits, every %d, %d between, %d a second", s->hevc ? "HEVC" : "H.264", s->w, s->h, s->sarw, s->sarh, a, s->gop, s->between, s->rate); return 0;
+    s->ready = 1; NOTE("encoder: %s, %dx%d, dots %d:%d, %u bits, every %d, %d between, %d a second", s->av1 ? "AV1" : s->hevc ? "HEVC" : "H.264", s->w, s->h, s->sarw, s->sarh, a, s->gop, s->between, s->rate); return 0;
 }
 static int new_in(Session *s, char *p) {
-    (void)SIZE(NV_ENC_CREATE_INPUT_BUFFER, 776); if (!s->ready) MISUSE("a buffer before the settings"); if (U32(p, 0) != V1(1)) { MISUSE("version of a place"); return 15; } if ((int)U32(p, 4) != s->w || (int)U32(p, 8) != s->h || U32(p, AT(NV_ENC_CREATE_INPUT_BUFFER, bufferFmt, 16)) != 1) MISUSE("a place of another kind");
+    (void)SIZE(NV_ENC_CREATE_INPUT_BUFFER, 776); if (!s->ready) MISUSE("a buffer before the settings"); if (U32(p, 0) != VERSION(V1(1), N1(1))) { MISUSE("version of a place"); return 15; } if ((int)U32(p, 4) != s->w || (int)U32(p, 8) != s->h || U32(p, AT(NV_ENC_CREATE_INPUT_BUFFER, bufferFmt, 16)) != 1) MISUSE("a place of another kind");
     In *b = calloc(1, sizeof *b); b->pitch = (s->w + 63) / 64 * 64 + 64; b->d = malloc(b->pitch * s->h * 3 / 2); memset(b->d, 0x99, b->pitch * s->h * 3 / 2); s->ins++; PTR(p, AT(NV_ENC_CREATE_INPUT_BUFFER, inputBuffer, 24)) = b; return 0;
 }
 static int end_in(Session *s, In *b) { if (b->open) MISUSE("a place ends while it's open"); free(b->d); free(b); s->ins--; return 0; }
-static int new_out(Session *s, char *p) { (void)SIZE(NV_ENC_CREATE_BITSTREAM_BUFFER, 776); if (U32(p, 0) != V1(1)) { MISUSE("version of an output"); return 15; } for (int i = 4; i < 776; i += 4) if (U32(p, i) && i != 8 && i != 4) MISUSE("something is set for an output at %d", i); PTR(p, AT(NV_ENC_CREATE_BITSTREAM_BUFFER, bitstreamBuffer, 16)) = calloc(1, sizeof(Out)); s->outs++; return 0; }
+static int new_out(Session *s, char *p) { (void)SIZE(NV_ENC_CREATE_BITSTREAM_BUFFER, 776); if (U32(p, 0) != VERSION(V1(1), N1(1))) { MISUSE("version of an output"); return 15; } for (int i = 4; i < 776; i += 4) if (U32(p, i) && i != 8 && i != 4) MISUSE("something is set for an output at %d", i); PTR(p, AT(NV_ENC_CREATE_BITSTREAM_BUFFER, bitstreamBuffer, 16)) = calloc(1, sizeof(Out)); s->outs++; return 0; }
 static int end_out(Session *s, Out *o) { if (o->open) MISUSE("an output ends while it's open"); free(o->d); free(o); s->outs--; return 0; }
-static int lock_in(Session *s, char *p) { (void)s; (void)SIZE(NV_ENC_LOCK_INPUT_BUFFER, 1544); if (U32(p, 0) != V1(1)) { MISUSE("version of an open place"); return 15; } In *b = PTR(p, AT(NV_ENC_LOCK_INPUT_BUFFER, inputBuffer, 8)); if (b->open) MISUSE("a place is opened twice"); b->open = 1; PTR(p, AT(NV_ENC_LOCK_INPUT_BUFFER, bufferDataPtr, 16)) = b->d; U32(p, AT(NV_ENC_LOCK_INPUT_BUFFER, pitch, 24)) = b->pitch; return 0; }
+static int lock_in(Session *s, char *p) { (void)s; (void)SIZE(NV_ENC_LOCK_INPUT_BUFFER, 1544); if (U32(p, 0) != VERSION(V1(1), N1(1))) { MISUSE("version of an open place"); return 15; } In *b = PTR(p, AT(NV_ENC_LOCK_INPUT_BUFFER, inputBuffer, 8)); if (b->open) MISUSE("a place is opened twice"); b->open = 1; PTR(p, AT(NV_ENC_LOCK_INPUT_BUFFER, bufferDataPtr, 16)) = b->d; U32(p, AT(NV_ENC_LOCK_INPUT_BUFFER, pitch, 24)) = b->pitch; return 0; }
 static int unlock_in(Session *s, In *b) { (void)s; if (!b->open) MISUSE("a place is closed twice"); b->open = 0; return 0; }
 
 typedef struct { uint8_t *d; size_t n, room; int zeros, held, left; } Pen;
@@ -316,7 +431,9 @@ static void mark(Pen *p, int head) { if (p->n + 8 > p->room) p->d = realloc(p->d
 static void stop(Pen *p) { w(p, 1, 1); while (p->left) w(p, 0, 1); }
 static void write_out(Session *s, Out *o, uint8_t *pic, int64_t at, int type, int poc) {
     Pen p = {0}; int cols = (s->w + 15) / 16, rows = (s->h + 15) / 16; if (is("slow")) usleep(5000);
-    if (s->hevc) { mark(&p, 64); byte(&p, 1); byte(&p, type); }
+    /* Only the mark for a new picture, and what kind it is. */
+    if (s->av1) { byte(&p, 0x12); byte(&p, 0); byte(&p, 0x7a); byte(&p, 1); byte(&p, type); }
+    else if (s->hevc) { mark(&p, 64); byte(&p, 1); byte(&p, type); }
     else {
         if (type == 3) {
             mark(&p, 0x67); w(&p, 100, 8); w(&p, 0, 8); w(&p, 51, 8); wue(&p, 0); wue(&p, 1); wue(&p, 0); wue(&p, 0); w(&p, 0, 2); wue(&p, 4); wue(&p, 0); wue(&p, 4); wue(&p, 2); w(&p, 0, 1); wue(&p, cols - 1); wue(&p, rows - 1); w(&p, 1, 1); w(&p, 1, 1);
@@ -352,7 +469,7 @@ static void drain(Session *s, int all) {
     }
 }
 static int encode(Session *s, const char *p) {
-    (void)SIZE(NV_ENC_PIC_PARAMS, 3344); check_context("EncodePicture"); if (U32(p, 0) != V2(4)) { MISUSE("version of a picture"); return 15; }
+    (void)SIZES(NV_ENC_PIC_PARAMS, 3344, 3360); check_context("EncodePicture"); if (U32(p, 0) != VERSION(V2(4), N2(6))) { MISUSE("version of a picture"); return 15; }
 #define P(f, at) U32(p, AT(NV_ENC_PIC_PARAMS, f, at))
     unsigned flags = P(encodePicFlags, 16); if (flags & 8) { if (PTR(p, 40) || PTR(p, 48)) MISUSE("a picture with the end"); drain(s, 1); return 0; }
     In *b = PTR(p, AT(NV_ENC_PIC_PARAMS, inputBuffer, 40)); Out *o = PTR(p, AT(NV_ENC_PIC_PARAMS, outputBitstream, 48));
@@ -363,7 +480,7 @@ static int encode(Session *s, const char *p) {
     s->held[s->have].pic = pic; s->held[s->have].at = I64(p, AT(NV_ENC_PIC_PARAMS, inputTimeStamp, 24)); s->held[s->have++].key = key; drain(s, 0); return s->have ? 17 : 0;
 }
 static int lock_out(Session *s, char *p) {
-    (void)s; (void)SIZE(NV_ENC_LOCK_BITSTREAM, 1544); check_context("LockBitstream"); if (U32(p, 0) != V1(1)) { MISUSE("version of an open output"); return 15; } if (U32(p, 4)) MISUSE("doesn't wait"); Out *o = PTR(p, AT(NV_ENC_LOCK_BITSTREAM, outputBitstream, 8)); if (o->state != 2) { MISUSE("an output is opened before it's there"); return 8; } if (o->open) MISUSE("an output is opened twice"); o->open = 1;
+    (void)s; (void)SIZE(NV_ENC_LOCK_BITSTREAM, 1544); check_context("LockBitstream"); if (U32(p, 0) != VERSION(V1(1), N1(2))) { MISUSE("version of an open output"); return 15; } if (U32(p, 4)) MISUSE("doesn't wait"); Out *o = PTR(p, AT(NV_ENC_LOCK_BITSTREAM, outputBitstream, 8)); if (o->state != 2) { MISUSE("an output is opened before it's there"); return 8; } if (o->open) MISUSE("an output is opened twice"); o->open = 1;
     U32(p, AT(NV_ENC_LOCK_BITSTREAM, bitstreamSizeInBytes, 36)) = o->n; I64(p, AT(NV_ENC_LOCK_BITSTREAM, outputTimeStamp, 40)) = o->at; PTR(p, AT(NV_ENC_LOCK_BITSTREAM, bitstreamBufferPtr, 56)) = o->d; U32(p, AT(NV_ENC_LOCK_BITSTREAM, pictureType, 64)) = o->type; return 0;
 }
 static int unlock_out(Session *s, Out *o) { (void)s; if (!o->open) MISUSE("an output is closed twice"); o->open = 0; o->state = 0; return 0; }

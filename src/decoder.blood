@@ -1,4 +1,4 @@
-/// Turns MPEG-2, MPEG-4, VC-1, H.264 or HEVC into pictures.
+/// Turns MPEG-2, MPEG-4, VC-1, H.264, HEVC, VP8, VP9 or AV1 into pictures.
 ///
 /// This part doesn't know any chip. It reads what the data says, skips to the next keyframe where it has to, and gives the
 /// pictures in the order they're shown. The pictures themselves come from one of these makers:
@@ -37,6 +37,8 @@ pub struct Picture {
     pub deep: bool = false,
     /// What a film or broadcast in HEVC says about itself.
     pub light: Light = .Plain,
+    /// How many bits the numbers had before that. It's only known for pictures that stay as they are, for `either.blood`.
+    priv bits: u64 = 8,
 }
 
 /// Where a picture lies that wasn't copied. There can be more kinds later, so end a `match` with `_`.
@@ -73,7 +75,7 @@ pub linear struct Decoder {
     priv nvidia: Vec<NvidiaDecoder>,
     priv headers: Headers,
     priv chip: bool,
-    /// Whether pictures have 10 bits, for HEVC.
+    /// Whether pictures have 10 bits, for HEVC, VP9 and AV1.
     priv deep: bool,
     /// What's decoded and not taken, by when it's shown.
     priv held: Vec<Held>,
@@ -93,31 +95,49 @@ pub linear struct Decoder {
     priv worked: bool,
     /// The H.264 decoder here, or none if someone else does it.
     priv own: Vec<angiogram.h264.Decoder>,
-    /// The MPEG-4 decoder here, which nobody else does.
+    /// The MPEG-4 decoder here. If a chip does the work, it reads the headers, and can go on at any time.
     priv mpeg4: Vec<angiogram.mpeg4.Decoder>,
-    /// The VC-1 decoder here, for the same reason.
+    /// The VC-1 decoder here, in the same way.
     priv vc1: Vec<angiogram.vc1.Decoder>,
+    /// For those two: what a chip is decoding, and for each picture that isn't back yet, when it's shown, whether it holds two moments, and which comes first.
+    priv kept: Kept,
+    priv moments: Vec<(i64, bool, bool)>,
+    /// How often in a row an NVIDIA chip couldn't do it, without a picture between.
+    priv misses: u64,
+    /// It couldn't get out what was still under way.
+    priv cut_off: bool,
     /// The last picture that was taken: its turn, and when it's shown.
     priv given: (u64, i64),
 }
 
 /// With `chip: false`, the processor does it, wherever there's a decoder for that. It takes more power but hides most damage, where a Mac's chip leaves out all pictures up to the next keyframe.
 ///
-/// H.264 is then decoded here. MPEG-4 and VC-1 always are, and so is interlaced H.264 on a Mac, whose chip can't do it. If there's no
-/// chip or it can't do this H.264, that's decoded here as well. Without a Mac there's no other decoder for MPEG-2 and HEVC than the
-/// chip's, so it fails for them if there's none.
+/// H.264, MPEG-4 and VC-1 are then decoded here. On a Mac, MPEG-4, VC-1 and interlaced H.264 always are, since its chip can't do them. If
+/// there's no chip, or it can't do this video, or stops doing it, they're decoded here as well, and nobody has to notice. `uses_chip` tells.
 ///
-/// With `deep`, pictures come with 10 bits, also from video with 8. That's for HEVC only.
-pub fn open_decoder(codec: Codec, chip: bool = true, deep: bool = false) -> Decoder needs { Chip } fails { Error } {
-    if deep && codec != .Hevc { fail Error { what: "only HEVC can be decoded to 10 bits" } }
+/// The others need a chip, or a Mac for MPEG-2 and HEVC: it fails if there's none that can do it. For VP8, VP9 and AV1, `open_either` has
+/// both the chip and the decoders here, which need `std.tasks.Tasks`.
+///
+/// With `deep`, pictures come with 10 bits, also from video with 8. That's for HEVC, VP9 and AV1 only.
+pub fn open_decoder(codec: Codec, chip: bool = true, deep: bool = false) -> Decoder needs { Chip } fails { Error } { begin_decoder(codec, chip, deep, false)? }
+
+/// Whether the decoder for it here needs `std.tasks.Tasks`, or is among those that do.
+priv fn is_free(codec: Codec) -> bool { codec == .Vp8 || codec == .Vp9 || codec == .Av1 }
+
+/// With `as_is`, pictures stay as the chip gives them, with as many bits as they have. See `nvidia_decoder`.
+priv fn begin_decoder(codec: Codec, chip: bool, deep: bool, as_is: bool) -> Decoder needs { Chip } fails { Error } {
+    if deep && codec != .Hevc && codec != .Vp9 && codec != .Av1 { fail Error { what: "only HEVC, VP9 and AV1 can be decoded to 10 bits" } }
+    if is_free(codec) && (!chip || std.os.target() is .MacOs) { fail Error { what: "there's no chip for this kind of video. `open_either` also decodes it without one" } }
     let mac = Vec.new_linear<MacDecoder>()
     let nvidia = Vec.new_linear<NvidiaDecoder>()
     // Only one of them can fail, and never after the other was made.
     let wrong: Option<Error> = .None
+    // Without the chip, these are decoded here.
+    let own = codec == .H264 || codec == .Mpeg4 || codec == .Vc1
     if std.os.target() is .MacOs {
         try { mac.push_linear(mac_decoder(chip, deep)?) } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } }
-    } else if codec == .Mpeg2 || codec == .Hevc || codec == .H264 && chip {
-        try { nvidia.push_linear(nvidia_decoder(codec, deep)?) } catch { Error { what, code } => { if codec != .H264 { wrong = .Some(Error { what, code }) } } }
+    } else if chip || !own {
+        try { nvidia.push_linear(nvidia_decoder(codec, deep, as_is)?) } catch { Error { what, code } => { if !own { wrong = .Some(Error { what, code }) } } }
     }
     if wrong is .Some(w) {
         Vec.drain_with(move mac) { move m => MacDecoder.close(move m) }
@@ -127,7 +147,7 @@ pub fn open_decoder(codec: Codec, chip: bool = true, deep: bool = false) -> Deco
     Decoder {
         mac: move mac, nvidia: move nvidia, headers: Headers { codec, sets: [] }, chip, held: [], deep,
         waiting: true, floor: std.i64.MIN, safe: std.i64.MIN, turn: 0, skipped: 0, damaged: 0, broken: false, worked: false, own: [], mpeg4: if codec == .Mpeg4 { [angiogram.mpeg4.decoder()] } else { [] },
-        vc1: if codec == .Vc1 { [angiogram.vc1.decoder()] } else { [] }, given: (0, std.i64.MIN),
+        vc1: if codec == .Vc1 { [angiogram.vc1.decoder()] } else { [] }, kept: Kept {}, moments: [], misses: 0, cut_off: false, given: (0, std.i64.MIN),
     }
 }
 
@@ -148,7 +168,8 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
         d.waiting = true
     }
     if decode_at > d.safe { d.safe = decode_at }
-    if !p.picture { if !d.mpeg4.is_empty() { d.mpeg4[0].header(data) } else if !d.vc1.is_empty() { d.vc1[0].header(data) } else if !d.nvidia.is_empty() { d.nvidia[0].header(data) }; return }
+    if !p.picture && !d.nvidia.is_empty() { d.nvidia[0].header(data) }
+    if !p.picture { if !d.mpeg4.is_empty() { d.mpeg4[0].header(data) } else if !d.vc1.is_empty() { d.vc1[0].header(data) }; return }
     if d.broken && p.key {
         d.end_session()
         d.start_session()?
@@ -164,9 +185,10 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
     // Shown before the keyframe that decoding began with, so it needs pictures that never came.
     if at < d.floor { d.skipped += 1; return }
     if !d.own.is_empty() { d.decode_here(p.body, at); return }
+    if !d.nvidia.is_empty() && !(d.mpeg4.is_empty() && d.vc1.is_empty()) { d.decode_either(data, at, p.key)?; return }
     if !d.mpeg4.is_empty() { d.decode_mpeg4(p.body, at)?; return }
     if !d.vc1.is_empty() { d.decode_vc1(p.body, at)?; return }
-    if !d.nvidia.is_empty() { d.decode_nvidia(data, at, decode_at)?; return }
+    if !d.nvidia.is_empty() { d.decode_nvidia(data, at, decode_at, p.key)?; return }
     if d.mac.is_empty() { d.skipped += 1; return }
     d.mac[0].decode(p.body)?
     d.collect(at)
@@ -174,23 +196,75 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
 
 /// Whether there's someone who can begin with the keyframe in `data`.
 priv fn Decoder.can_begin(d: Decoder, data: [u8]) -> bool {
-    if !d.own.is_empty() || !d.mpeg4.is_empty() || !d.vc1.is_empty() { return true }
+    if !d.own.is_empty() { return true }
     if !d.nvidia.is_empty() { return d.nvidia[0].can_begin(d.headers, data) }
+    if !d.mpeg4.is_empty() || !d.vc1.is_empty() { return true }
     !d.mac.is_empty() && d.mac[0].session != 0
 }
 
 /// Has the NVIDIA chip decode `data`. If it can't do this kind of H.264, the decoder here goes on.
-priv fn Decoder.decode_nvidia(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs { Chip } fails { Error } {
+priv fn Decoder.decode_nvidia(mut d: Decoder, data: [u8], at: i64, decode_at: i64, key: bool) needs { Chip } fails { Error } {
     let shown: Vec<Picture> = []
-    let failed: Option<Error> = try { d.nvidia[0].decode(d.headers, data, at, mut shown)?; .None } catch { Error { what, code } => .Some(Error { what, code }) }
+    let failed: Option<Error> = try { d.nvidia[0].decode(d.headers, data, at, key, mut shown)?; .None } catch { Error { what, code } => .Some(Error { what, code }) }
     d.keep(move shown)
     let .Some(e) = failed else { return }
-    // Damaged headers can ask for anything. The next good ones begin anew.
-    if d.worked { d.damaged += 1; d.waiting = true; return }
+    // `open_either` knows what to do.
+    if is_free(d.headers.codec) { fail e }
+    d.misses += 1
+    // Damaged headers can ask for anything. The next good ones begin anew. Twice in a row, it's more than that.
+    if d.worked && (d.misses < 2 || d.headers.codec != .H264) { d.damaged += 1; d.waiting = true; return }
     if d.headers.codec != .H264 { fail e }
     d.drop_nvidia()
     if !d.new_own() { fail e }
     d.push(data, at, decode_at)?
+}
+
+/// Has the NVIDIA chip decode MPEG-4 or VC-1, whose headers the decoder here reads as well. If the chip can't do it or go on, that one does.
+priv fn Decoder.decode_either(mut d: Decoder, data: [u8], at: i64, key: bool) needs { Chip } fails { Error } {
+    if key { if !d.mpeg4.is_empty() { d.mpeg4[0].header(data) } else { d.vc1[0].header(data) } }
+    let good = true
+    if !d.mpeg4.is_empty() {
+        let count = d.mpeg4[0].count_in(data)
+        // It only says that the last picture is still shown.
+        if count == 0 && !key { return }
+        // Two in one packet, as DivX has them, only have one time. And chips don't do pans of whole pictures.
+        good = count < 2 && !d.mpeg4[0].pans() && d.mpeg4[0].refused.is_empty()
+    } else {
+        good = !d.vc1[0].spreads() && d.vc1[0].refused.is_empty()
+        let (interlaced, top_first) = d.vc1[0].moments_in(data)
+        d.moments.push((at, interlaced, top_first))
+        if d.moments.len() > MOST_PICTURES { let _ = d.moments.remove(0) ?? (0, false, false) }
+    }
+    d.kept.add(data, at, key)
+    if good {
+        let shown: Vec<Picture> = []
+        good = try { d.nvidia[0].decode(d.headers, data, at, key, mut shown)?; true } catch { Error { .. } => false }
+        d.keep(move shown)
+    }
+    if !good { d.go_on_here()? }
+}
+
+/// The chip can't go on, so the decoder here does, from the last keyframe that was shown. What was taken already doesn't come again.
+priv fn Decoder.go_on_here(mut d: Decoder) needs { Chip } fails { Error } {
+    d.drop_nvidia()
+    let kept = std.mem.replace(mut d.kept, Kept {})
+    if !d.mpeg4.is_empty() { d.mpeg4[0].reset() } else { d.vc1[0].reset() }
+    if kept.lost || kept.packets.is_empty() { d.waiting = true; return }
+    // It makes these again, so that all come from one decoder.
+    d.drop_held(std.i64.MAX)
+    d.floor = kept.packets[0].at
+    for p in kept.packets {
+        if p.at < d.floor { continue }
+        if !d.mpeg4.is_empty() { d.decode_mpeg4(p.data, p.at)? } else { d.decode_vc1(p.data, p.at)? }
+        let (turn, last) = d.given
+        if turn == d.turn { d.drop_held(last) }
+    }
+}
+
+/// Lets go of the pictures that wait to be taken and are shown up to `last`, but for those from before the times began again.
+priv fn Decoder.drop_held(mut d: Decoder, last: i64) {
+    let i: u64 = 0
+    while i < d.held.len() { if d.held[i].turn == d.turn && d.held[i].at <= last { let _ = d.held.remove(i) ?? return } else { i += 1 } }
 }
 
 /// Keeps pictures that came in the order they're shown.
@@ -198,6 +272,8 @@ priv fn Decoder.keep(mut d: Decoder, move shown: Vec<Picture>) {
     d.damaged += if d.nvidia.is_empty() { 0 } else { d.nvidia[0].take_damaged() }
     for p in move shown {
         d.worked = true
+        d.misses = 0
+        d.describe(mut p)
         let (turn, last) = d.given
         if turn == d.turn && p.at <= last { d.damaged += 1; continue }
         let (at, interlaced, top_first, dot_w, dot_h) = (p.at, p.interlaced, p.top_first, p.dot_w, p.dot_h)
@@ -205,12 +281,35 @@ priv fn Decoder.keep(mut d: Decoder, move shown: Vec<Picture>) {
     }
 }
 
+/// MPEG-4 and VC-1 say more about a picture than the chip does.
+priv fn Decoder.describe(mut d: Decoder, mut p: Picture) {
+    if !d.mpeg4.is_empty() && d.mpeg4[0].look() is .Some(l) {
+        p.interlaced = l.interlaced
+        p.dot_w = l.wide.to_u64()
+        p.dot_h = l.high.to_u64()
+    }
+    if d.vc1.is_empty() { return }
+    if d.vc1[0].look() is .Some(l) { p.dot_w = l.wide.to_u64(); p.dot_h = l.high.to_u64() }
+    for i in 0..d.moments.len() {
+        let (at, interlaced, top_first) = d.moments[i]
+        if at != p.at { continue }
+        p.interlaced = interlaced
+        p.top_first = top_first
+        let _ = d.moments.remove(i) ?? return
+        return
+    }
+}
+
 /// Gets what's still under way in the chip, before something else begins.
 priv fn Decoder.flush(mut d: Decoder) needs { Chip } {
     if d.nvidia.is_empty() { return }
     let shown: Vec<Picture> = []
-    d.nvidia[0].flush(d.headers, mut shown)
+    let good = d.nvidia[0].flush(d.headers, mut shown)
     d.keep(move shown)
+    if !good && !(d.mpeg4.is_empty() && d.vc1.is_empty()) { try { d.go_on_here()? } catch { Error { .. } => { d.damaged += 1 } } }
+    else if !good { d.cut_off = true }
+    d.kept.clear()
+    d.moments.clear()
 }
 
 priv fn Decoder.drop_nvidia(mut d: Decoder) needs { Chip } {
@@ -353,6 +452,7 @@ pub fn Decoder.take(mut d: Decoder) -> Option<Picture> needs { Chip } fails { Er
     if d.held.len() == 0 || (d.held[0].turn == d.turn && d.held[0].at > d.safe) { return .None }
     let first = d.held.remove(0) ?? return .None
     d.given = (first.turn, first.at)
+    if first.turn == d.turn { d.kept.forget(first.at) }
     if first.made is .Some(_) { return std.mem.take(mut first.made) }
     let read = try copy_out(first, d.deep, if d.mac.is_empty() { .Plain } else { d.mac[0].light })
     drop_it(first.raw)
@@ -380,6 +480,8 @@ pub fn Decoder.finish(mut d: Decoder) needs { Chip } {
 pub fn Decoder.restart(mut d: Decoder) needs { Chip } {
     for h in d.held { drop_it(h.raw) }
     d.held.clear()
+    d.kept.clear()
+    d.moments.clear()
     if !d.nvidia.is_empty() { d.nvidia[0].close_reader() }
     d.safe = std.i64.MIN
     d.given = (0, std.i64.MIN)
@@ -393,8 +495,8 @@ pub fn Decoder.damaged(d: Decoder) -> u64 { d.damaged }
 
 /// Whether the video chip does the work. It's only known after the first picture.
 pub fn Decoder.uses_chip(d: Decoder) -> bool needs { Chip } {
-    if !d.own.is_empty() || !d.mpeg4.is_empty() || !d.vc1.is_empty() { return false }
     if !d.nvidia.is_empty() { return d.worked }
+    if !d.own.is_empty() || !d.mpeg4.is_empty() || !d.vc1.is_empty() { return false }
     !d.mac.is_empty() && d.mac[0].uses_chip()
 }
 

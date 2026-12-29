@@ -1,6 +1,6 @@
 /// Encodes video without compression (Y4M, which most video tools can write) from the standard input.
 ///
-///   encode OUT [BITS_PER_SECOND] [h264|hevc] [reorder]
+///   encode OUT [BITS_PER_SECOND] [h264|hevc|av1] [reorder]
 namespace angiogram.examples.encode
 
 @derive(Copy)
@@ -78,9 +78,9 @@ fn convert(path: str, bitrate: u64, codec: angiogram.Codec, reorder: bool) needs
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() == 0 { std.sys.Stdio.eprintln("usage: encode OUT [BITS_PER_SECOND] [h264|hevc] [reorder]"); return 2 }
+    if args.len() == 0 { std.sys.Stdio.eprintln("usage: encode OUT [BITS_PER_SECOND] [h264|hevc|av1] [reorder]"); return 2 }
     let bitrate: u64 = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 6000000 }
-    let codec: angiogram.Codec = if args.len() > 2 && args[2] == "hevc" { .Hevc } else { .H264 }
+    let codec: angiogram.Codec = if args.len() > 2 && args[2] == "hevc" { .Hevc } else if args.len() > 2 && args[2] == "av1" { .Av1 } else { .H264 }
     provide { angiogram.Chip } {
         try { convert(args[0], bitrate, codec, args.len() > 3 && args[3] == "reorder")?; 0 } catch {
             angiogram.Error { what, code } => { std.sys.Stdio.eprintln("encode: $what ($code)"); 1 },

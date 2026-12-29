@@ -1,4 +1,4 @@
-/// Turns pictures into H.264 or HEVC with a video chip.
+/// Turns pictures into H.264, HEVC or AV1 with a video chip.
 ///
 /// This part doesn't know any chip. It looks after the order, the times and the layout. The encoding itself is done by a Mac
 /// (`mac_encoder.blood`) or by an NVIDIA chip (`nvidia_encoder.blood`). Another one needs a file of its own, and a line in
@@ -37,7 +37,7 @@ pub struct Options {
     pub key_seconds: u64 = 2,
     /// Asks the chip to keep up with live video. It may then leave a picture out, which `missing` counts.
     pub live: bool = false,
-    /// Lets pictures be encoded in another order than they're shown. It looks better for the same bits, and adds delay.
+    /// Lets pictures be encoded in another order than they're shown. It looks better for the same bits, and adds delay. It does nothing for AV1.
     pub reorder: bool = false,
 }
 
@@ -46,7 +46,7 @@ pub const MOST_PACKETS: u64 = 256
 
 /// One encoded picture.
 pub struct Packet {
-    /// Its bytes as in a `.h264` or `.h265` file ("Annex B"). A keyframe has the stream's headers in front.
+    /// Its bytes as in a `.h264` or `.h265` file ("Annex B"), and for AV1 as in a `.obu` file. A keyframe has the stream's headers in front.
     pub data: std.bytes.Bytes,
     /// When it's shown, and when it's decoded. They differ only with `reorder`.
     pub at: i64,
@@ -75,7 +75,11 @@ priv const ROUND: u64 = 512
 /// Starts an encoder on the video chip. It fails if there's none that can do this.
 pub fn open_encoder(options: Options) -> Encoder needs { Chip } fails { Error } {
     let Options { width: w, height: h, .. } = options
-    if options.codec == .Mpeg2 || options.codec == .Mpeg4 || options.codec == .Vc1 { fail Error { what: "there's no encoder for MPEG-2, MPEG-4 or VC-1" } }
+    if options.codec != .H264 && options.codec != .Hevc && options.codec != .Av1 { fail Error { what: "there are only encoders for H.264, HEVC and AV1" } }
+    if options.codec == .Av1 && std.os.target() is .MacOs { fail Error { what: "a Mac has no encoder for AV1" } }
+    let options = options
+    // With AV1, pictures that are shown later are hidden in other packets, so their order says nothing.
+    if options.codec == .Av1 { options.reorder = false }
     if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || w > 16384 || h > 16384 { fail Error { what: "the width and height must be even, and not 0" } }
     if options.dot_w != options.dot_h && options.codec != .H264 { fail Error { what: "dots that aren't square only work with H.264" } }
     if options.bitrate == 0 || options.rate == 0 || options.key_seconds == 0 || options.dot_w == 0 || options.dot_h == 0 { fail Error { what: "the bitrate, rate, key_seconds and dot can't be 0" } }

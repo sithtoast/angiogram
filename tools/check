@@ -69,6 +69,15 @@ vc1() {
         [ "$(wc -l <"$work/vc1.ours")" -eq 6 ] && diff "$work/vc1.ours" "$work/vc1.theirs" || { echo "$f"; return 1; }
     done
 }
+# free NAME ENCODER_ARGUMENTS...: the same for VP8, VP9 and AV1, which come in packets.
+free() {
+    name=$1; shift
+    ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x352:rate=25" -frames:v 60 -pix_fmt yuv420p "$@" "$work/$name.ivf" 2>/dev/null && "$work/decode" <"$work/$name.ivf" >"$work/$name.y4m" || return 1
+    ffmpeg -v error -i "$work/$name.y4m" -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/$name.ours"
+    ffmpeg -v error -i "$work/$name.ivf" -pix_fmt yuv420p -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/$name.theirs"
+    : >"$work/$name.y4m"
+    [ "$(wc -l <"$work/$name.ours")" -eq 60 ] && diff "$work/$name.ours" "$work/$name.theirs"
+}
 # close LEAST ...: where decoders may round differently, it's enough to be close. LEAST is for the colours, in dB.
 close() {
     least=$1; shift; decoded "$@" || return 1; name=$1
@@ -105,6 +114,10 @@ if command -v ffmpeg >/dev/null; then
     try "made-up MPEG-4 is the same" made_up &
     try "made-up VC-1 is the same" vc1 &
     try "H.264 in halves is the same" halves &
+    wait
+    try "VP8 is the same as FFmpeg's" free vp8 -c:v libvpx -b:v 900k -cpu-used 5 &
+    try "VP9 is the same as FFmpeg's" free vp9 -c:v libvpx-vp9 -b:v 900k -cpu-used 5 &
+    try "AV1 is the same as FFmpeg's" free av1 -c:v libsvtav1 -preset 10 &
     wait
     try "encoded H.264 decodes" encoded h264 bt709 1920x1080
     try "encoded HEVC decodes" encoded hevc bt709 1280x720

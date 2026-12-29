@@ -1,0 +1,37 @@
+/// Remembers what a chip is decoding, so that a decoder here can go on in its place if it fails.
+namespace angiogram
+
+struct KeptPacket { data: Vec<u8>, at: i64, key: bool }
+
+/// What was pushed since the last keyframe that was shown. From there, another decoder can make all pictures that nobody has seen yet.
+struct Kept {
+    packets: Vec<KeptPacket> = [],
+    size: u64 = 0,
+    /// It got too much, so nothing is known until the next keyframe.
+    lost: bool = false,
+}
+
+/// The most bytes it remembers. That's half a minute of a film in 4K.
+priv const MOST_KEPT: u64 = 134217728
+
+fn Kept.add(mut k: Kept, data: [u8], at: i64, key: bool) {
+    if k.size + data.len() > MOST_KEPT { k.clear(); k.lost = true }
+    if key { k.lost = false }
+    // The first one has to be a keyframe.
+    if k.lost || k.packets.is_empty() && !key { return }
+    k.size += data.len()
+    k.packets.push(KeptPacket { data: data.to_vec(), at, key })
+}
+
+/// Forgets what isn't needed any more once the picture for `given` was shown.
+fn Kept.forget(mut k: Kept, given: i64) {
+    let from: u64 = 0
+    for i in 0..k.packets.len() { if k.packets[i].key && k.packets[i].at <= given { from = i } }
+    for _ in 0..from { let p = k.packets.remove(0) ?? return; k.size -= p.data.len() }
+}
+
+fn Kept.clear(mut k: Kept) {
+    k.packets.clear()
+    k.size = 0
+    k.lost = false
+}

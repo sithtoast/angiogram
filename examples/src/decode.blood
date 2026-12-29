@@ -1,10 +1,12 @@
 /// Decodes the video in a transport stream (MPEG-TS, as TV comes in) from the standard input, and writes it without compression (Y4M).
-/// VC-1 can also come as it is, as in `.vc1` files.
+/// VC-1 can also come as it is, as in `.vc1` files, and VP8, VP9 and AV1 come in `.ivf` files.
 ///
-///   decode [nochip] < IN.ts > OUT.y4m
+///   decode [nochip] < IN > OUT.y4m
 ///   decode deep < IN.ts > OUT.y4m
+///   decode [nochip] CURVE MATRIX < IN.ivf > OUT.y4m
+///   decode chip
 ///
-/// `deep` keeps all 10 bits of HEVC.
+/// The last one says what the video chip here can do. `deep` keeps all 10 bits of HEVC. CURVE and MATRIX say what the numbers in VP8, VP9 and AV1 mean, as H.273 has it: 16 and 9 are HDR.
 namespace angiogram.examples.decode
 
 struct Bad { what: str }
@@ -80,37 +82,40 @@ fn Finder.end_picture(mut f: Finder) {
     f.ready.push(Coded { data: move data, at: f.at, decode_at: f.decode_at })
 }
 
-/// Writes what's finished. Y4M wants the two colour parts apart.
+/// Writes what's finished.
 fn write_ready(mut d: angiogram.Decoder, mut count: u64, mut size: u64) needs { angiogram.Chip, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
-    while d.take()? is .Some(p) {
-        let w = p.width
-        let h = p.height
-        if count == 0 {
-            // The rate is only a guess here: the times are what counts.
-            let scan = if !p.interlaced { "p" } else if p.top_first { "t" } else { "b" }
-            std.sys.Stdio.write_out("YUV4MPEG2 W$w H$h F30:1 I$scan ${if p.deep { "C420p10 XYSCSS=420P10" } else { "C420jpeg" }}\n")?
-            size = w << 32 | h
-        }
-        if size != w << 32 | h { fail Bad { what: "the size changed to ${w}x$h, which Y4M can't do" } }
-        let all = p.pixels.len()
-        let out = std.bytes.Bytes.with_capacity(all + 6)
-        out.push_bytes("FRAME\n")
-        if p.deep {
-            // Y4M wants the 10 bits at the lower end.
-            for i in 0..w * h { push_deep(mut out, p.pixels, i) }
-            for part in 0..2u64 { let i = w * h + part; while i < all / 2 { push_deep(mut out, p.pixels, i); i += 2 } }
-            std.sys.Stdio.write_out(out)?
-            count += 1
-            continue
-        }
-        out.push_bytes(p.pixels.view_range(0, w * h))
-        for part in 0..2 {
-            let i = w * h + part
-            while i < all { out.push_byte(p.pixels.byte(i)); i += 2 }
-        }
-        std.sys.Stdio.write_out(out)?
-        count += 1
+    while d.take()? is .Some(p) { write_picture(p, mut count, mut size)? }
+}
+
+/// Writes a picture. Y4M wants the two colour parts apart.
+fn write_picture(p: angiogram.Picture, mut count: u64, mut size: u64) needs { std.sys.Stdio } fails { std.sys.IoError, Bad } {
+    let w = p.width
+    let h = p.height
+    if count == 0 || size != w << 32 | h {
+        // Y4M can't change its size, so another film begins there.
+        if count > 0 { std.sys.Stdio.eprintln("the size changed to ${w}x$h") }
+        // The rate is only a guess here: the times are what counts.
+        let scan = if !p.interlaced { "p" } else if p.top_first { "t" } else { "b" }
+        std.sys.Stdio.write_out("YUV4MPEG2 W$w H$h F30:1 I$scan ${if p.deep { "C420p10 XYSCSS=420P10" } else { "C420jpeg" }}\n")?
+        size = w << 32 | h
     }
+    count += 1
+    let all = p.pixels.len()
+    let out = std.bytes.Bytes.with_capacity(all + 6)
+    out.push_bytes("FRAME\n")
+    if p.deep {
+        // Y4M wants the 10 bits at the lower end.
+        for i in 0..w * h { push_deep(mut out, p.pixels, i) }
+        for part in 0..2u64 { let i = w * h + part; while i < all / 2 { push_deep(mut out, p.pixels, i); i += 2 } }
+        std.sys.Stdio.write_out(out)?
+        return
+    }
+    out.push_bytes(p.pixels.view_range(0, w * h))
+    for part in 0..2 {
+        let i = w * h + part
+        while i < all { out.push_byte(p.pixels.byte(i)); i += 2 }
+    }
+    std.sys.Stdio.write_out(out)?
 }
 
 fn push_deep(mut out: std.bytes.Bytes, pixels: std.bytes.Bytes, i: u64) {
@@ -119,12 +124,13 @@ fn push_deep(mut out: std.bytes.Bytes, pixels: std.bytes.Bytes, i: u64) {
     out.push_byte((v >> 8).to_u8())
 }
 
-fn convert(use_chip: bool, deep: bool) needs { angiogram.Chip, std.sys.Clock, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
+fn convert(use_chip: bool, deep: bool, tones: (u32, u32)) needs { angiogram.Chip, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
     let f = Finder { gathered: std.bytes.Bytes.new(), ready: [] }
     let b = std.bytes.Bytes.new()
     while f.codec is .None {
         if std.sys.Stdio.read_in(mut b)? == 0 { fail Bad { what: "there's no video in that" } }
-        if b.len() >= 4 && b.byte(0) == 0 && b.byte(2) == 1 && b.byte(3) == 15 { convert_raw(mut b)?; return }
+        if b.len() >= 4 && b.byte(0) == 0 && b.byte(2) == 1 && b.byte(3) == 15 { convert_raw(mut b, use_chip)?; return }
+        if b.len() >= 32 && (b.to_str_range(0, 4) ?? "") == "DKIF" { convert_ivf(mut b, use_chip, tones)?; return }
         feed(mut f, mut b)
     }
     let .Some(codec) = f.codec else { return }
@@ -150,7 +156,7 @@ fn convert(use_chip: bool, deep: bool) needs { angiogram.Chip, std.sys.Clock, st
 }
 
 /// Decodes VC-1 that isn't in anything. It has no times, but pictures between others can be told apart.
-fn convert_raw(mut b: std.bytes.Bytes) needs { angiogram.Chip, std.sys.Clock, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
+fn convert_raw(mut b: std.bytes.Bytes, use_chip: bool) needs { angiogram.Chip, std.sys.Clock, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
     while std.sys.Stdio.read_in(mut b)? > 0 { }
     let all = b.view_range(0, b.len())
     let parts: Vec<(u64, u64)> = []
@@ -178,7 +184,7 @@ fn convert_raw(mut b: std.bytes.Bytes) needs { angiogram.Chip, std.sys.Clock, st
         last = k
     }
     if last < parts.len() { order[last] = next }
-    let d = angiogram.open_decoder(.Vc1, false)?
+    let d = angiogram.open_decoder(.Vc1, use_chip)?
     defer d.close()
     let begun = std.sys.Clock.now()
     let count: u64 = 0
@@ -188,8 +194,43 @@ fn convert_raw(mut b: std.bytes.Bytes) needs { angiogram.Chip, std.sys.Clock, st
         write_ready(mut d, mut count, mut size)?
     }
     d.finish()
+    let chip = d.uses_chip()
     write_ready(mut d, mut count, mut size)?
-    std.sys.Stdio.eprintln("$count pictures, ${d.skipped()} skipped, ${d.damaged()} damaged, chip: false, ${(std.sys.Clock.now() - begun) / 1000000} ms")
+    std.sys.Stdio.eprintln("$count pictures, ${d.skipped()} skipped, ${d.damaged()} damaged, chip: $chip, ${(std.sys.Clock.now() - begun) / 1000000} ms")
+}
+
+/// Decodes VP8, VP9 or AV1 from an IVF file, which only has the packets and their times.
+fn convert_ivf(mut b: std.bytes.Bytes, use_chip: bool, tones: (u32, u32)) needs { angiogram.Chip, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { angiogram.Error, std.sys.IoError, Bad } {
+    let codec: angiogram.Codec = match b.to_str_range(8, 12) ?? "" { "VP80" => .Vp8, "VP90" => .Vp9, "AV01" => .Av1, _ => fail Bad { what: "that's a kind of video that this can't decode" } }
+    // Times count parts of a second.
+    let per = std.num.max(number(b, 16, 4), 1).to_i64()
+    let over = number(b, 20, 4).to_i64()
+    b.consume(32)
+    let d = angiogram.open_either(codec, tones.0, tones.1, use_chip)?
+    defer d.close()
+    let begun = std.sys.Clock.now()
+    let count: u64 = 0
+    let size: u64 = 0
+    let more = true
+    while more {
+        more = std.sys.Stdio.read_in(mut b)? > 0
+        while b.len() >= 12 && b.len() >= 12 + number(b, 0, 4) {
+            let n = number(b, 0, 4)
+            d.push(b.view_range(12, 12 + n), number(b, 4, 8).to_i64() * 90000 * over / per)
+            b.consume(12 + n)
+            while d.take() is .Some(p) { write_picture(p, mut count, mut size)? }
+        }
+    }
+    d.finish()
+    while d.take() is .Some(p) { write_picture(p, mut count, mut size)? }
+    std.sys.Stdio.eprintln("$count pictures, chip: ${d.uses_chip()}, ${(std.sys.Clock.now() - begun) / 1000000} ms")
+}
+
+/// A number of `n` bytes, the lowest first.
+fn number(b: std.bytes.Bytes, at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v |= b.byte(at + i).to_u64() << (i * 8) }
+    v
 }
 
 /// Hands on the whole packets in `b`.
@@ -203,12 +244,23 @@ fn feed(mut f: Finder, mut b: std.bytes.Bytes) {
     b.consume(i)
 }
 
+/// Says what the video chip can do.
+fn tell() needs { angiogram.Chip, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError } {
+    let c = angiogram.find_chip()?
+    let (decodes, encodes) = ("", "")
+    for k in c.decodes { decodes = "$decodes $k" }
+    for k in c.encodes { encodes = "$encodes $k" }
+    std.sys.Stdio.write_out("${c.name}\ndecodes:$decodes\nencodes:$encodes${if c.trouble.is_empty() { "" } else { " (${c.trouble})" }}\n")?
+}
+
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     let use_chip = args.len() == 0 || args[0] != "nochip"
     let deep = args.len() > 0 && args[0] == "deep"
-    provide { angiogram.Chip } {
-        try { convert(use_chip, deep)?; 0 } catch {
+    let last = args.len()
+    let tones: (u32, u32) = if last < 2 { (2, 2) } else { ((std.num.parse_u64(args[last - 2]) ?? 2).to_u32(), (std.num.parse_u64(args[last - 1]) ?? 2).to_u32()) }
+    provide { angiogram.Chip, std.tasks.PoolTasks } {
+        try { if args.len() > 0 && args[0] == "chip" { tell()? } else { convert(use_chip, deep, tones)? }; 0 } catch {
             angiogram.Error { what, code } => { std.sys.Stdio.eprintln("decode: $what ($code)"); 1 },
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("decode: can't read or write"); 1 },
             Bad { what } => { std.sys.Stdio.eprintln("decode: $what"); 1 },

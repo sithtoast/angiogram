@@ -9,12 +9,14 @@ linear struct NvidiaDecoder {
     link: NvidiaLink,
     codec: Codec,
     deep: bool,
+    /// Pictures stay as the chip gives them: with as many bits as they have, and perhaps a row or column too many.
+    as_is: bool,
     desk: u64,
     /// 0 until there's something to read, and after each end.
     reader: u64,
     /// The reader doesn't know the headers yet.
     fresh: bool,
-    /// MPEG-2's headers, as they came last.
+    /// The headers of MPEG-2, MPEG-4 or VC-1, as they came last.
     head: Vec<u8>,
     damaged: u64,
 }
@@ -43,6 +45,21 @@ priv const DESK_WIDE: u64 = 64
 priv const DESK_HIGH: u64 = 68
 priv const DESK_LIGHT: u64 = 72
 priv const DESK_WHOLE: u64 = 76
+/// The size of what the chip gives. It's always even, so it can be a row or column more than what's shown.
+priv const DESK_GIVES_W: u64 = 80
+priv const DESK_GIVES_H: u64 = 84
+/// 1 while a keyframe is read.
+priv const DESK_KEY: u64 = 88
+/// How often in a row the driver refused to decode a picture, and how often to give one. It may well give what was never decoded.
+priv const DESK_REFUSED: u64 = 92
+priv const DESK_UNSEEN: u64 = 108
+/// Which of the chip's places hold a picture that it refused to decode, so that something old isn't shown for it: a bit for each.
+priv const DESK_EMPTY: u64 = 112
+/// The size of the last picture in squares of 16 by 16, as the reader told the chip.
+priv const DESK_ACROSS: u64 = 96
+priv const DESK_DOWN: u64 = 100
+/// The driver's number for the kind of video that the chip's decoder was made for.
+priv const DESK_KIND: u64 = 104
 priv const DESK_PLACES: u64 = 128
 /// Each place: when it's shown, its memory and how much that is, its size, and what's known of it.
 priv const PLACE_SIZE: u64 = 64
@@ -52,9 +69,16 @@ priv const PLACES: u64 = 40
 priv const WRONG_KIND: u32 = 1
 priv const WRONG_SIZE: u32 = 2
 priv const WRONG_DECODER: u32 = 3
+priv const WRONG_RESIZED: u32 = 4
+
+/// So many refusals in a row mean that the chip won't get over it. Damaged data alone can bring some.
+priv const MOST_REFUSED: u32 = 4
 
 /// NVIDIA's number for a kind of video.
-priv fn nvidia_kind(codec: Codec) -> u32 { match codec { .Mpeg2 => 1, .Mpeg4 => 2, .Vc1 => 3, .H264 => 4, .Hevc => 8 } }
+priv fn nvidia_kind(codec: Codec) -> u32 { match codec { .Mpeg2 => 1, .Mpeg4 => 2, .Vc1 => 3, .H264 => 4, .Hevc => 8, .Vp8 => 9, .Vp9 => 10, .Av1 => 11 } }
+
+/// Whether pictures can change their size without a keyframe. It's how the driver counts kinds: VP8, VP9 and AV1.
+priv fn can_resize(kind: u32) -> bool { kind >= 9 && kind <= 11 }
 
 /// Whether the chip can decode this kind at all, with this many bits above 8.
 priv fn nvidia_can_decode(l: NvidiaLink, codec: Codec, bits: u32) -> bool needs { Nvidia } {
@@ -73,7 +97,7 @@ priv fn nvidia_can_decode(l: NvidiaLink, codec: Codec, bits: u32) -> bool needs 
     yes
 }
 
-priv fn nvidia_decoder(codec: Codec, deep: bool) -> NvidiaDecoder needs { Nvidia } fails { Error } {
+priv fn nvidia_decoder(codec: Codec, deep: bool, as_is: bool) -> NvidiaDecoder needs { Nvidia } fails { Error } {
     let link = nvidia_link()?
     if !nvidia_can_decode(link, codec, 0) {
         let name = link.name()
@@ -83,41 +107,53 @@ priv fn nvidia_decoder(codec: Codec, deep: bool) -> NvidiaDecoder needs { Nvidia
     let desk: u64 = 0
     if std.os.target() is .Linux { desk = Nvidia.room(1, DESK_PLACES + PLACES * PLACE_SIZE) }
     if desk == 0 { link.close(); fail Error { what: "there's no memory left" } }
-    if deep { put_u32(desk + DESK_WISH, 1) }
-    NvidiaDecoder { link, codec, deep, desk, reader: 0, fresh: true, head: [], damaged: 0 }
+    if deep || as_is { put_u32(desk + DESK_WISH, 1) }
+    NvidiaDecoder { link, codec, deep, as_is, desk, reader: 0, fresh: true, head: [], damaged: 0 }
 }
 
 /// Whether the reader can begin with the keyframe in `data`.
 fn NvidiaDecoder.can_begin(d: NvidiaDecoder, h: Headers, data: [u8]) -> bool {
     match d.codec {
-        .Mpeg2 => !d.head.is_empty() || mpeg2_head(data) is .Some(_),
+        .Mpeg2 | .Mpeg4 | .Vc1 => !d.head.is_empty() || head_in(d.codec, data) is .Some(_),
         .Hevc => h.sets.len() >= 3,
+        .Vp8 | .Vp9 | .Av1 => true,
         _ => h.sets.len() >= 2,
     }
 }
 
 /// Takes in data that only has headers.
 fn NvidiaDecoder.header(mut d: NvidiaDecoder, data: [u8]) {
-    if d.codec == .Mpeg2 && mpeg2_head(data) is .Some(span) { let (a, b) = span; d.head = data[a..b].to_vec() }
+    if has_head(d.codec) && head_in(d.codec, data) is .Some(span) { let (a, b) = span; d.head = data[a..b].to_vec() }
     d.fresh = true
 }
 
-/// Where MPEG-2's headers are in `data`: from the first one up to the group or picture after them.
-priv fn mpeg2_head(data: [u8]) -> Option<(u64, u64)> {
+/// Whether the headers of this kind are kept here, rather than in `Headers`.
+priv fn has_head(codec: Codec) -> bool { codec == .Mpeg2 || codec == .Mpeg4 || codec == .Vc1 }
+
+/// Where the headers of MPEG-2, MPEG-4 or VC-1 are in `data`: from the first one up to the group or picture after them.
+priv fn head_in(codec: Codec, data: [u8]) -> Option<(u64, u64)> {
     let begin: Option<u64> = .None
+    // Whether there's the one that says how large pictures are.
+    let good = false
     let at = next_mark(data, 0)
     while at + 4 <= data.len() {
         let kind = data[at + 3]
-        if kind == 179 && begin is .None { begin = .Some(at) }
-        if kind == 0 || kind == 184 { return match begin { .Some(b) => .Some((b, at)), .None => .None } }
+        let (first, main, over) = match codec {
+            .Mpeg4 => (kind == 0xb0 || kind == 0xb5 || kind <= 0x2f, kind >= 0x20 && kind <= 0x2f, kind == 0xb3 || kind == 0xb6),
+            .Vc1 => (kind == 15, kind == 15, kind >= 11 && kind <= 13),
+            _ => (kind == 179, kind == 179, kind == 0 || kind == 184),
+        }
+        if over { return match begin { .Some(b) => if good { .Some((b, at)) } else { .None }, .None => .None } }
+        if first && begin is .None { begin = .Some(at) }
+        good = good || main
         at = next_mark(data, at + 3)
     }
-    match begin { .Some(b) => .Some((b, data.len())), .None => .None }
+    match begin { .Some(b) => if good { .Some((b, data.len())) } else { .None }, .None => .None }
 }
 
 /// Where the second of two fields begins that come together, or the end. The reader wants one at a time.
 priv fn second_field(codec: Codec, data: [u8]) -> u64 {
-    if codec == .Hevc { return data.len() }
+    if codec != .Mpeg2 && codec != .H264 { return data.len() }
     let seen = false
     // Where something began that belongs to the next picture, if there is one.
     let next = data.len()
@@ -142,29 +178,36 @@ priv fn second_field(codec: Codec, data: [u8]) -> u64 {
 
 /// Has the chip decode one picture, and adds those that can be shown now.
 ///
-/// It fails if the chip can't do what the headers say. The next keyframe can have others.
-fn NvidiaDecoder.decode(mut d: NvidiaDecoder, h: Headers, data: [u8], at: i64, mut shown: Vec<Picture>) needs { Nvidia } fails { Error } {
-    if d.codec == .Mpeg2 && mpeg2_head(data) is .Some(span) {
+/// It fails if the chip can't do what the headers say, or can't go on. The next keyframe can have others.
+fn NvidiaDecoder.decode(mut d: NvidiaDecoder, h: Headers, data: [u8], at: i64, key: bool, mut shown: Vec<Picture>) needs { Nvidia } fails { Error } {
+    put_u32(d.desk + DESK_KEY, if key { 1 } else { 0 })
+    if has_head(d.codec) && head_in(d.codec, data) is .Some(span) {
         let (a, b) = span
         d.head = data[a..b].to_vec()
         d.fresh = false
     }
     if d.reader == 0 { d.open_reader()? }
+    // These have no headers apart. A packet can have a few pictures, of which only one is shown, and the reader takes them apart.
+    if can_resize(nvidia_kind(d.codec)) { d.fresh = false; d.read(h, data, at, READ_PACKET, mut shown)?; return }
+    let how = if d.codec == .Mpeg4 || d.codec == .Vc1 { READ_PACKET } else { READ_PICTURE }
     let half = second_field(d.codec, data)
     if d.fresh {
         let first = std.bytes.Bytes.with_capacity(half + 512)
-        if d.codec == .Mpeg2 { first.push_bytes(d.head) } else { for s in h.sets { first.push_bytes([0, 0, 0, 1]); first.push_bytes(s) } }
+        if has_head(d.codec) { first.push_bytes(d.head) } else { for s in h.sets { first.push_bytes([0, 0, 0, 1]); first.push_bytes(s) } }
         first.push_bytes(data[..half])
         d.fresh = false
-        d.read(h, first, at, READ_PICTURE, mut shown)?
+        d.read(h, first, at, how, mut shown)?
     } else {
-        d.read(h, data[..half], at, READ_PICTURE, mut shown)?
+        d.read(h, data[..half], at, how, mut shown)?
     }
-    if half < data.len() { d.read(h, data[half..], at, READ_PICTURE, mut shown)? }
+    if half < data.len() { d.read(h, data[half..], at, how, mut shown)? }
 }
 
 /// A whole picture, or a whole field, that has a time.
 priv const READ_PICTURE: u64 = 10
+/// What a file has in one packet, with a time. The reader finds out by itself what's in it, as it does for FFmpeg and NVIDIA's own
+/// examples. It may only know where a picture ends when the next one begins.
+priv const READ_PACKET: u64 = 2
 /// Nothing comes after this.
 priv const READ_END: u64 = 1
 
@@ -181,7 +224,7 @@ fn NvidiaDecoder.open_reader(mut d: NvidiaDecoder) needs { Nvidia } fails { Erro
     let made = Nvidia.new_reader(mut reader, wish)
     if made != 0 || reader == 0 { fail Error { what: "NVIDIA's driver can't read this: ${nvidia_says(made)}", code: made } }
     d.reader = reader
-    d.fresh = d.codec != .Mpeg2 || d.fresh
+    d.fresh = !has_head(d.codec) || d.fresh
 }
 
 fn NvidiaDecoder.close_reader(mut d: NvidiaDecoder) needs { Nvidia } {
@@ -219,12 +262,20 @@ fn NvidiaDecoder.read(mut d: NvidiaDecoder, h: Headers, data: [u8], at: i64, how
             what: match wrong {
                 WRONG_KIND => "the ${d.link.name()} can't decode this kind of video",
                 WRONG_SIZE => "the ${d.link.name()} can't decode pictures of this size",
+                WRONG_RESIZED => "the ${d.link.name()} can't go on with another size here",
                 _ => "the ${d.link.name()} didn't begin to decode: ${nvidia_says(code)}",
             },
             code,
         }
     }
     if went != 0 { d.damaged += 1 }
+    // Without a decoder here that could go on, there's nothing to gain by giving up.
+    if std.num.max(get_u32(d.desk + DESK_REFUSED), get_u32(d.desk + DESK_UNSEEN)) >= MOST_REFUSED && d.codec != .Mpeg2 && d.codec != .Hevc {
+        put_u32(d.desk + DESK_REFUSED, 0)
+        put_u32(d.desk + DESK_UNSEEN, 0)
+        d.close_reader()
+        fail Error { what: "the ${d.link.name()} stopped decoding", code: get_i32(d.desk + DESK_CODE) }
+    }
 }
 
 /// Gets the pictures that the last `read_data` left on the desk.
@@ -237,23 +288,38 @@ fn NvidiaDecoder.collect(mut d: NvidiaDecoder, h: Headers, mut shown: Vec<Pictur
     for i in 0..count {
         let p = d.desk + DESK_PLACES + i * PLACE_SIZE
         let memory = get_u64(p + 8)
-        let width = get_u32(p + 24).to_u64()
-        let height = get_u32(p + 28).to_u64()
+        let wide = get_u32(p + 24).to_u64()
+        let high = get_u32(p + 28).to_u64()
+        let width = get_u32(p + 56).to_u64()
+        let height = get_u32(p + 60).to_u64()
         let deep = get_u32(p + 32) != 0
-        let raw = std.bytes.Bytes.zeroed(width * height * 3 / 2 * (if deep { 2 } else { 1 }))
+        let raw = std.bytes.Bytes.zeroed(wide * high * 3 / 2 * (if deep { 2 } else { 1 }))
         let n = raw.len()
         let _ = Nvidia.read(mut raw.slice_mut(0, n), memory, n)
         let whole = get_u32(p + 36) != 0
         let (dot_w, dot_h) = if d.codec == .Mpeg2 { dot_of_shape(h.shape, h.width, h.height) } else { dot_of_whole(get_u32(p + 44).to_u64(), get_u32(p + 48).to_u64(), width, height) }
+        if d.as_is {
+            shown.push(Picture { pixels: move raw, width, height, at: get_i64(p), interlaced: false, top_first: true, dot_w: 1, dot_h: 1, deep, bits: 8 + (get_u32(p + 40) & 255).to_u64() })
+            continue
+        }
+        if wide != width || high != height { raw = trimmed(raw, wide, high, width, height, if deep { 2 } else { 1 }) }
         shown.push(Picture {
             pixels: if deep == d.deep { move raw } else if d.deep { deeper(raw) } else { flatter(raw) },
             width, height, at: get_i64(p),
             // H.264's headers only say that pictures can have two moments. The chip's word for a single one isn't sure enough.
             interlaced: match d.codec { .Mpeg2 => !whole, .H264 => h.fields, _ => false },
-            top_first: get_u32(p + 40) != 0, dot_w, dot_h, deep: d.deep,
+            top_first: get_u32(p + 40) & 256 != 0, dot_w, dot_h, deep: d.deep,
             light: match get_u32(p + 52) { 16 => .Pq, 18 => .Hlg, _ => .Plain },
         })
     }
+}
+
+/// A picture without the last column or row, which the chip can't leave out. The colours have as many either way. `size` is how many bytes a number has.
+priv fn trimmed(raw: [u8], wide: u64, high: u64, width: u64, height: u64, size: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(width * height * size + wide * high / 2 * size)
+    for y in 0..height { out.push_bytes(raw[y * wide * size..(y * wide + width) * size]) }
+    out.push_bytes(raw[wide * high * size..])
+    out
 }
 
 /// The shape of a dot, if the whole picture is `a` by `b`.
@@ -285,11 +351,12 @@ priv fn flatter(raw: [u8]) -> std.bytes.Bytes {
     out
 }
 
-/// Gets all that's still under way. What's read next has to begin with a keyframe.
-fn NvidiaDecoder.flush(mut d: NvidiaDecoder, h: Headers, mut shown: Vec<Picture>) needs { Nvidia } {
-    if d.reader == 0 { return }
-    try { d.read(h, [], 0, READ_END, mut shown)? } catch { Error { .. } => () }
+/// Gets all that's still under way. What's read next has to begin with a keyframe. The answer is whether the chip could do it.
+fn NvidiaDecoder.flush(mut d: NvidiaDecoder, h: Headers, mut shown: Vec<Picture>) -> bool needs { Nvidia } {
+    if d.reader == 0 { return true }
+    let good = try { d.read(h, [], 0, READ_END, mut shown)?; true } catch { Error { .. } => false }
     d.close_reader()
+    good
 }
 
 fn NvidiaDecoder.take_damaged(mut d: NvidiaDecoder) -> u64 { let n = d.damaged; d.damaged = 0; n }
@@ -332,11 +399,14 @@ pub fn nvidia_header(desk: u64, format: u64) -> i32 needs { Nvidia } {
     put_u32(desk + DESK_WIDE, get_u32(format + 48))
     put_u32(desk + DESK_HIGH, get_u32(format + 52))
     put_u32(desk + DESK_LIGHT, get_u32(format + 56) >> 16 & 255)
+    put_u32(desk + DESK_ACROSS, 0)
     let same = get_u64(desk + DESK_DECODER) != 0 && get_u32(desk + DESK_WIDTH) == width && get_u32(desk + DESK_HEIGHT) == height
         && get_u32(desk + DESK_BITS) == bits && get_u32(desk + DESK_COUNT) >= count
         && get_u64(desk + DESK_AREA) == get_u64(format + 24) && get_u64(desk + DESK_AREA + 8) == get_u64(format + 32)
     if same { return get_i32(desk + DESK_COUNT) }
     let old = get_u64(desk + DESK_DECODER)
+    // What comes now is made from pictures of the old size, which a new decoder doesn't have.
+    if old != 0 && can_resize(kind) && get_u32(desk + DESK_WIDTH) != 0 && get_u32(desk + DESK_KEY) == 0 { return wrong_header(desk, WRONG_RESIZED, 0) }
     if old != 0 { let _ = Nvidia.end_decoder(old) }
     put_u64(desk + DESK_DECODER, 0)
     let can = Nvidia.room(1, 88)
@@ -348,13 +418,16 @@ pub fn nvidia_header(desk: u64, format: u64) -> i32 needs { Nvidia } {
     let supported = asked == 0 && get_u32(can + 24) & 255 != 0 && get_u32(format + 40) == 1
     let forms = get_u32(can + 24) >> 16
     let fits = width <= get_u32(can + 28) && height <= get_u32(can + 32) && width.to_u64() * height.to_u64() / 256 <= get_u32(can + 36).to_u64()
+        && width >= get_u32(can + 40) & 65535 && height >= get_u32(can + 40) >> 16
     Nvidia.give_back(can)
     if !supported || forms & 3 == 0 { return wrong_header(desk, WRONG_KIND, asked) }
     let left = get_i32(format + 24)
     let top = get_i32(format + 28)
-    let wide = (get_i32(format + 32) - left) / 2 * 2
-    let high = (get_i32(format + 36) - top) / 2 * 2
-    if !fits || wide <= 0 || high <= 0 || left < 0 || top < 0 || wide > 16384 || high > 16384 { return wrong_header(desk, WRONG_SIZE, 0) }
+    // The chip only gives even sizes. Of the kinds that can have others, the rest is cut off later, and else here.
+    let more = if kind == 2 || can_resize(kind) { 1 } else { 0 }
+    let wide = (get_i32(format + 32) - left + more) / 2 * 2
+    let high = (get_i32(format + 36) - top + more) / 2 * 2
+    if !fits || left + wide > width.to_i32() || top + high > height.to_i32() || wide <= 0 || high <= 0 || left < 0 || top < 0 || wide > 16384 || high > 16384 { return wrong_header(desk, WRONG_SIZE, 0) }
     // With 10 bits if that's wanted, or if it can't be helped.
     let deep = forms & 2 != 0 && (get_u32(desk + DESK_WISH) != 0 && bits > 0 || forms & 1 == 0)
     let wish = Nvidia.room(1, 176)
@@ -383,13 +456,23 @@ pub fn nvidia_header(desk: u64, format: u64) -> i32 needs { Nvidia } {
     Nvidia.give_back(wish)
     if made != 0 || decoder == 0 { return wrong_header(desk, WRONG_DECODER, made) }
     put_u64(desk + DESK_DECODER, decoder)
+    put_u64(desk + DESK_EMPTY, 0)
     put_u32(desk + DESK_WIDTH, width)
     put_u32(desk + DESK_HEIGHT, height)
     let _ = Nvidia.copy(desk + DESK_AREA, format + 24, 16)
+    put_u32(desk + DESK_KIND, kind)
     put_u32(desk + DESK_BITS, bits)
     put_u32(desk + DESK_COUNT, count)
+    put_u32(desk + DESK_GIVES_W, wide.to_u32())
+    put_u32(desk + DESK_GIVES_H, high.to_u32())
     put_u32(desk + DESK_DEEP, if deep { 1 } else { 0 })
     count.to_i32()
+}
+
+/// The driver refused to decode a picture, or to give it: `which` counts that. What it says about it is `code`.
+priv fn refused(desk: u64, which: u64, code: i32) needs { Nvidia } {
+    put_u32(desk + which, get_u32(desk + which) + 1)
+    put_i32(desk + DESK_CODE, code)
 }
 
 /// NVIDIA's reader calls this with each picture that can be decoded.
@@ -398,7 +481,18 @@ pub fn nvidia_coded(desk: u64, about: u64) -> i32 needs { Nvidia } {
     if !(std.os.target() is .Linux) { return 0 }
     let decoder = get_u64(desk + DESK_DECODER)
     if decoder == 0 { return 0 }
-    if Nvidia.decode(decoder, about) != 0 { put_u32(desk + DESK_DAMAGED, get_u32(desk + DESK_DAMAGED) + 1) }
+    // Not every reader says so when pictures change their size on the way, but it shows here.
+    if can_resize(get_u32(desk + DESK_KIND)) {
+        let (across, down) = (get_u32(about), get_u32(about + 4))
+        if get_u32(desk + DESK_ACROSS) == 0 { put_u32(desk + DESK_ACROSS, across); put_u32(desk + DESK_DOWN, down) }
+        if get_u32(desk + DESK_ACROSS) != across || get_u32(desk + DESK_DOWN) != down { return wrong_header(desk, WRONG_RESIZED, 0) }
+    }
+    let went = Nvidia.decode(decoder, about)
+    if went != 0 { put_u32(desk + DESK_DAMAGED, get_u32(desk + DESK_DAMAGED) + 1); refused(desk, DESK_REFUSED, went) } else { put_u32(desk + DESK_REFUSED, 0) }
+    let place: u64 = 1 << (get_u32(about + 8) & 63).to_u64()
+    // The second field can't make up for the first.
+    if went != 0 { put_u64(desk + DESK_EMPTY, get_u64(desk + DESK_EMPTY) | place) }
+    else if get_u32(about + 20) == 0 { put_u64(desk + DESK_EMPTY, get_u64(desk + DESK_EMPTY) & ~place) }
     1
 }
 
@@ -406,6 +500,8 @@ pub fn nvidia_coded(desk: u64, about: u64) -> i32 needs { Nvidia } {
 @c_fn("angiogram_nvidia_shown")
 pub fn nvidia_shown(desk: u64, about: u64) -> i32 needs { Nvidia } {
     if !(std.os.target() is .Linux) || about == 0 { return 1 }
+    // It was counted when it was refused.
+    if get_u64(desk + DESK_EMPTY) & 1 << (get_u32(about) & 63).to_u64() != 0 { return 1 }
     let decoder = get_u64(desk + DESK_DECODER)
     let count = get_u32(desk + DESK_SHOWN)
     if decoder == 0 || count.to_u64() >= PLACES || !copy_from_chip(desk, decoder, about, desk + DESK_PLACES + count.to_u64() * PLACE_SIZE) {
@@ -420,11 +516,9 @@ pub fn nvidia_shown(desk: u64, about: u64) -> i32 needs { Nvidia } {
 priv fn copy_from_chip(desk: u64, decoder: u64, about: u64, place: u64) -> bool needs { Nvidia } {
     if !(std.os.target() is .Linux) { return false }
     let number = get_i32(about)
-    let wide = (get_i32(desk + DESK_AREA + 8) - get_i32(desk + DESK_AREA)) / 2 * 2
-    let high = (get_i32(desk + DESK_AREA + 12) - get_i32(desk + DESK_AREA + 4)) / 2 * 2
     let deep = get_u32(desk + DESK_DEEP)
-    let width = wide.to_u64()
-    let height = high.to_u64()
+    let width = get_u32(desk + DESK_GIVES_W).to_u64()
+    let height = get_u32(desk + DESK_GIVES_H).to_u64()
     let row_size = width * (1 + deep.to_u64())
     let size = row_size * height * 3 / 2
     if get_u64(place + 16) < size {
@@ -446,7 +540,8 @@ priv fn copy_from_chip(desk: u64, decoder: u64, about: u64, place: u64) -> bool 
     if get_i32(about + 12) < 0 { put_u32(work + 12, 1) }
     let from: u64 = 0
     let far: u32 = 0
-    if Nvidia.show(decoder, number, mut from, mut far, work) != 0 { Nvidia.give_back(work); return false }
+    let given = Nvidia.show(decoder, number, mut from, mut far, work)
+    if given != 0 { Nvidia.give_back(work); refused(desk, DESK_UNSEEN, given); return false }
     // 8 is an error, and 9 one that was covered up. Not every chip can say.
     if Nvidia.went(decoder, number, work + 264) == 0 {
         let status = get_u32(work + 264)
@@ -462,11 +557,15 @@ priv fn copy_from_chip(desk: u64, decoder: u64, about: u64, place: u64) -> bool 
     put_u32(place + 28, height.to_u32())
     put_u32(place + 32, deep)
     put_u32(place + 36, if get_u32(desk + DESK_WHOLE) != 0 || get_u32(about + 4) != 0 { 1 } else { 0 })
-    put_u32(place + 40, get_u32(about + 8))
+    put_u32(place + 40, (if get_u32(about + 8) != 0 { 256 } else { 0 }) | get_u32(desk + DESK_BITS))
     // These can be others by the time the picture is looked at.
     put_u32(place + 44, get_u32(desk + DESK_WIDE))
     put_u32(place + 48, get_u32(desk + DESK_HIGH))
     put_u32(place + 52, get_u32(desk + DESK_LIGHT))
+    // What's shown of it: all, or a row or column less.
+    put_u32(place + 56, std.num.min(width, (get_i32(desk + DESK_AREA + 8) - get_i32(desk + DESK_AREA)).to_u64()).to_u32())
+    put_u32(place + 60, std.num.min(height, (get_i32(desk + DESK_AREA + 12) - get_i32(desk + DESK_AREA + 4)).to_u64()).to_u32())
+    if good { put_u32(desk + DESK_UNSEEN, 0) } else { refused(desk, DESK_UNSEEN, 999) }
     good
 }
 

@@ -176,6 +176,27 @@ pub fn is_key(p: [u8]) -> bool {
     false
 }
 
+/// How many pictures a packet has, without those that only say that the last is still shown. Its headers have to be known.
+pub fn Decoder.count_in(d: Decoder, p: [u8]) -> u64 {
+    let count: u64 = 0
+    let at = next_mark(p, 0)
+    while at + 4 <= p.len() {
+        let end = next_mark(p, at + 4)
+        if p[at + 3] == 0xb6 {
+            // All that has to be read of it is near the front.
+            let s: Vec<u8> = Vec.with_capacity(64)
+            s.push_bytes(p[at + 4..std.num.min(end, at + 52)])
+            for _ in 0..16u64 { s.push(0) }
+            if d.is_filled(s) { count += 1 }
+        }
+        at = end
+    }
+    count
+}
+
+/// Whether whole pictures can move (GMC), which video chips don't do.
+pub fn Decoder.pans(d: Decoder) -> bool { d.job.film.pans }
+
 /// Takes in the headers that a file has before the first packet, or that are in one.
 pub fn Decoder.header(mut d: Decoder, p: [u8]) { let _ = d.take_parts(p, false) }
 

@@ -6,18 +6,28 @@ Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and enc
 |---|---|---|---|
 | Decoding H.264 | The chip, or the decoder here | The chip, or the decoder here | The decoder here |
 | Decoding interlaced H.264 | The decoder here | The chip, or the decoder here | The decoder here |
-| Decoding HEVC | The chip, or macOS's own decoder | The chip | Only by itself, as below |
+| Decoding HEVC | The chip, or macOS's own decoder | The chip | Only [by itself](#the-decoders-by-themselves) |
 | Decoding MPEG-2 | macOS's own decoder | The chip | Not possible |
-| Decoding MPEG-4 (Xvid, DivX) | The decoder here | The decoder here | The decoder here |
-| Decoding VC-1 (Blu-ray, HD DVD) | The decoder here | The decoder here | The decoder here |
-| Decoding VP8, VP9, AV1, and HEVC without a chip | [By themselves](#vp8-vp9-av1-and-hevc-without-a-chip) | By themselves | By themselves |
+| Decoding MPEG-4 (Xvid, DivX) | The decoder here | The chip, or the decoder here | The decoder here |
+| Decoding VC-1 (Blu-ray, HD DVD) | The decoder here | The chip, or the decoder here | The decoder here |
+| Decoding VP8, VP9 and AV1 | [The decoder here](#vp8-vp9-and-av1) | The chip, or the decoder here | The decoder here |
 | Deinterlacing | Here | Here | Here |
 | Encoding H.264 and HEVC | The chip | The chip | Not possible |
+| Encoding AV1 | Not possible | The chip | Not possible |
 
 It needs Blood 0.0.22, and one of these:
 
 - Apple silicon with macOS 15 or later.
-- Linux on x86-64 or arm64. For the chip, NVIDIA's driver has to be there, version 471 or newer. It's only looked for while a program runs, so programs start without it, too. A Quadro P2000 with driver 580 on x86-64 is known to work. The tests use a made-up driver: see [`test/nvidia`](test/nvidia).
+- Linux on x86-64 or arm64. For the chip, NVIDIA's driver has to be there, version 471 or newer. It's only looked for while a program runs, so programs start without it, too. Encoding AV1 needs version 520 or newer. The tests use a made-up driver: see [`test/nvidia`](test/nvidia).
+
+Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new), and `find_chip` asks the one that's there. What it can't do, the decoders here do.
+
+| With NVIDIA's chips | Tried with a real one |
+|---|---|
+| Decoding MPEG-2, H.264 and HEVC, and encoding H.264 | Yes: a Quadro P2000 with driver 580 on x86-64 |
+| Decoding MPEG-4, VC-1 and VP9 | Not yet, only with the made-up driver |
+| Decoding VP8 | Not yet. By NVIDIA's list, a P2000 can't |
+| Decoding AV1 (RTX 30 and newer), and encoding it (RTX 40 and newer) | Not yet |
 
 For Windows it isn't meant yet.
 
@@ -31,14 +41,14 @@ blood build angiogram.examples.encode.main -o build/encode
 build/decode < in.ts | build/encode out.h264 6000000
 ```
 
-`decode nochip` leaves the video chip out of it where it can, and `hevc` as a third argument has `encode` make HEVC.
+`decode nochip` leaves the video chip out of it where it can, and `hevc` or `av1` as a third argument has `encode` make that. `decode` also reads VP8, VP9 and AV1 from `.ivf` files. `decode chip` says which chip there is and what it can do.
 
 ## Use it
 
 To add it to a package of yours:
 
 ```sh
-blood pkg add github:sithtoast/angiogram@v0.5.1 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
+blood pkg add github:sithtoast/angiogram@v0.6.0 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
   --allow-callback angiogram_nvidia_header --allow-callback angiogram_nvidia_coded --allow-callback angiogram_nvidia_shown
 ```
 
@@ -47,7 +57,7 @@ Blood refuses to add it without those: they allow its calls to macOS and to NVID
 ```blood
 deps: [Dep {
     name: "angiogram"
-    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.5.1" }
+    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.6.0" }
     allow_ffi: true
     allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"]
 }]
@@ -62,7 +72,7 @@ let c = angiogram.find_chip()?
 if c.encodes.contains(.H264) { say("video is encoded by the ${c.name}") }
 ```
 
-It takes a moment, so ask once. `open_decoder` and `open_encoder` look for themselves, and fail with the reason if there's nothing that can do it.
+It takes a moment, so ask once. There can be more kinds of video later, so end a `match` over `Codec` with `_`. `open_decoder` and `open_encoder` look for themselves, and fail with the reason if there's nothing that can do it.
 
 ### Decoding
 
@@ -87,6 +97,7 @@ while d.take()? is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
 - HEVC can come with all its 10 bits: `open_decoder(.Hevc, deep: true)`. Pictures are then `P010`: like `Nv12`, but each number has two bytes, with the 10 bits at the upper end. Without `deep`, 10 bits become 8.
 - `light` says whether HEVC is HDR (`Pq` or `Hlg`). The numbers stay as they are in the video: bringing HDR down to a common screen is up to you.
 - `take_raw` gives a picture where its maker has it, without copying it. `place` says what that is: so far only a `CVPixelBuffer` on a Mac, for showing it with Metal or Core Image. There can be other kinds later, so end a `match` over it with `_`. Close it soon. Pictures from NVIDIA's chip and from the decoders here only come as copies, so it fails for them, and `take` still gives them.
+- If the chip can't do some H.264, MPEG-4 or VC-1, or stops doing it on the way, the decoder here goes on from the last keyframe. No picture is missing or comes twice, and `uses_chip` says who does it.
 - When the times jump back, as when a source begins again, it goes on at the next keyframe. `restart` does that too, but drops what wasn't taken.
 
 ### Deinterlacing
@@ -106,6 +117,7 @@ e.finish()?
 while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 ```
 
+- `codec: .Av1` makes AV1 where the chip can. `reorder` does nothing for it, and each packet is as in an `.obu` file.
 - A picture is 4:2:0 with 8 bits, `Nv12` or `I420`, without gaps between the rows. Each has to be shown later than the one before.
 - Take what's finished after each `push`. With 256 pictures under way, the next `push` fails.
 - What comes out is as in a `.h264` or `.h265` file. Each keyframe has the stream's headers in front, so viewers can join there.
@@ -120,13 +132,17 @@ while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 
 `.Mpeg4` is for MPEG-4 Part 2, which Xvid, DivX and FFmpeg's `mpeg4` make, and not for H.264. It does all of the Advanced Simple Profile that they use: pictures between two others, four movements in a block, quarters of a dot, matrices, interlaced pictures, and pictures that move as a whole (GMC). What a file says before the first picture has to be in front of the first packet.
 
-It makes the very same pictures as FFmpeg with `-flags bitexact -idct simple`, but for two mistakes in FFmpeg 9.0.2: that forgets how blocks moved whose halves move apart, for the pictures between two others, and it's off by one with some pans.
+NVIDIA's chips can't move whole pictures, and two pictures in one packet, as DivX has them, only have one time. So the decoder here always does those. The other films can look slightly different with the chip, as MPEG-4 leaves some rounding open.
+
+The decoder here makes the very same pictures as FFmpeg with `-flags bitexact -idct simple`, but for two mistakes in FFmpeg 9.0.2: that forgets how blocks moved whose halves move apart, for the pictures between two others, and it's off by one with some pans.
 
 ### VC-1
 
 `.Vc1` is for the Advanced Profile of VC-1, as on Blu-ray and HD DVD discs. Files often call it `WVC1`. It does all of that profile: whole pictures, two halves woven together or one after the other, pictures between two others, fades, and slices. What a file says before the first picture has to be in front of the first packet, with its marks. The mark in front of a picture can be missing, as in most MKV files, but not where you put headers in front of it: add `00 00 01 0D` between them then.
 
-It makes the very same pictures as FFmpeg with the standard's sample streams that were tried, and with thousands of made-up streams. FFmpeg 9.0.2 doesn't keep to the standard in a few places, and there the pictures differ:
+Video that's stored with less contrast than it's shown with is always decoded here, as it isn't known whether chips undo that.
+
+The decoder here makes the very same pictures as FFmpeg with the standard's sample streams that were tried, and with thousands of made-up streams. FFmpeg 9.0.2 doesn't keep to the standard in a few places, and there the pictures differ:
 
 - quality that varies in every picture (`DQUANT` 2)
 - rounding how colours move (`FASTUVMC`) between two pictures, in woven pictures, and between halves
@@ -134,9 +150,32 @@ It makes the very same pictures as FFmpeg with the standard's sample streams tha
 - pieces from far above or below an interlaced picture
 - pictures between two others right after a fade and a repeated picture
 
-### VP8, VP9, AV1, and HEVC without a chip
+### VP8, VP9 and AV1
 
-These four work by themselves so far: `open_decoder` doesn't know them, as they need `std.tasks.Tasks` to use all processor cores (VP8 doesn't). Each takes the packets as MKV, WebM and MP4 have them, in the order they're decoded, and gives pictures in the order they're shown.
+`open_either` uses the video chip where it can do them, and else the decoders here. Those need `std.tasks.Tasks` to use all processor cores.
+
+```blood
+let d = angiogram.open_either(.Vp9)?
+defer d.close()
+for packet in packets {
+    d.push(packet.data, packet.at)
+    while d.take() is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
+}
+d.finish()
+while d.take() is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
+```
+
+- Push the packets as MKV, WebM and MP4 have them, in the order they're decoded. Times can be in any unit. Pictures come in the order they're shown.
+- `open_either(.Av1, curve, matrix)` takes what the file says of its brightness and colours, in the numbers of H.273. 2 means that it doesn't say. HDR, wide colours and more than 8 bits are brought down to what a common screen shows, in the same way with a chip and without.
+- If the chip can't do this size or number of bits, or stops on the way, the decoder here goes on, and nobody has to notice. `uses_chip` says who does it. For that, it remembers what was pushed since the last keyframe, up to 128 MB.
+- It begins with the first keyframe. `restart` begins anew somewhere else.
+- `open_either(.Vp9, chip: false)` leaves the chip out of it.
+- What it needs is `angiogram.Chip` and `std.tasks.PoolTasks` in your `provide`, and leave to use the processor's cores, as below.
+- `open_decoder` knows these three too, but only with a chip, and fails without one.
+
+### The decoders by themselves
+
+Those for VP8, VP9, AV1 and HEVC also work by themselves, without the bundle `Chip`. All but VP8 need `std.tasks.Tasks`. Each takes packets in the same way.
 
 ```blood
 let v = angiogram.av1.decoder(2, 2)
@@ -150,7 +189,7 @@ while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
 ```
 
 - `angiogram.av1.decoder(curve, matrix)` and `angiogram.vp9.decoder(curve)` take what the file says of its brightness and colours, in the numbers of H.273. 2 means that it doesn't say.
-- A program that uses `av1`, `vp9` or `h265` has to let Angiogram use the processor's cores: add it with `--caps=Scheduler` too, or write `caps: [.Scheduler]` next to `allow_ffi: true` in its `Dep` and run `blood pkg lock`. Also put `std.tasks.PoolTasks` in your `provide`. All others need neither.
+- A program that uses `open_either`, `av1`, `vp9` or `h265` has to let Angiogram use the processor's cores: add it with `--caps=Scheduler` too, or write `caps: [.Scheduler]` next to `allow_ffi: true` in its `Dep` and run `blood pkg lock`. Also put `std.tasks.PoolTasks` in your `provide`. All others need neither.
 - `angiogram.h265.decoder()` wants `set_up` first, with what the file has for it (`hvcC`). That gives how many bytes say how long each part of a packet is, for `decode(data, size, time)`, or nothing if it's of a kind that can't be decoded.
 - `angiogram.vp8` gives each picture right away: `decode(data)`, and then `picture(mut p)` if that and `is_shown(data)` are true.
 - `is_key` says whether a packet can be started with, `look` what the pictures are like (not for VP8), and `reset` begins anew somewhere else.
@@ -164,7 +203,7 @@ while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
 
 ## What it can't do
 
-- Encode HDR or 10 bits. `open_decoder` doesn't turn HDR into plain colour either; the decoders that work by themselves do. H.264 with 10 bits comes out with 8.
+- Encode HDR or 10 bits. `open_decoder` doesn't turn HDR into plain colour either; `open_either` and the decoders that work by themselves do. H.264 with 10 bits comes out with 8.
 - Sound, or files such as MP4 and MPEG-TS. It's for the video stream only.
 - Resize pictures.
 - MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.

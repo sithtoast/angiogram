@@ -14,9 +14,9 @@ test "two fields that come together are taken apart" {
 
 test "MPEG-2's headers are found" {
     let all: Vec<u8> = [0, 0, 1, 179, 45, 1, 224, 0, 0, 1, 181, 20, 0, 0, 1, 184, 0, 0, 1, 0, 9, 9]
-    let .Some(span) = mpeg2_head(all) else { assert false; return }
+    let .Some(span) = head_in(.Mpeg2, all) else { assert false; return }
     assert span == (0, 12)
-    assert mpeg2_head(all[12..]) is .None
+    assert head_in(.Mpeg2, all[12..]) is .None
 }
 
 test "the shape of a dot follows from that of the picture" {
@@ -30,4 +30,33 @@ test "numbers of 8 and 10 bits" {
     let deep = deeper([16, 235])
     assert deep.view_range(0, 4) == [0u8, 16, 0, 235]
     assert flatter(deep).view_range(0, 2) == [16u8, 235]
+}
+
+test "so are those of MPEG-4 and VC-1" {
+    // What says how large pictures are has to be among them.
+    let mpeg4: Vec<u8> = [0, 0, 1, 0xb0, 1, 0, 0, 1, 0xb5, 9, 0, 0, 1, 0, 0, 0, 1, 0x20, 5, 5, 0, 0, 1, 0xb3, 1, 0, 0, 1, 0xb6, 7]
+    assert head_in(.Mpeg4, mpeg4) is .Some((0, 20))
+    assert head_in(.Mpeg4, mpeg4[..14]) is .None
+    assert head_in(.Mpeg4, mpeg4[20..]) is .None
+    let vc1: Vec<u8> = [0, 0, 1, 15, 200, 9, 0, 0, 1, 14, 6, 0, 0, 1, 13, 7]
+    assert head_in(.Vc1, vc1) is .Some((0, 11))
+    assert head_in(.Vc1, vc1[6..]) is .None
+}
+
+test "a column and a row can be cut off" {
+    let raw: Vec<u8> = [1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0, 0, 0, 0, 0, 11, 12, 13, 14, 15, 16, 17, 18]
+    assert trimmed(raw, 4, 4, 3, 3, 1).view_range(0, 17) == [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18]
+}
+
+test "what's remembered begins with a keyframe that was shown" {
+    let k = Kept {}
+    k.add([1], 0, false)
+    assert k.packets.is_empty()
+    k.add([1, 2], 100, true)
+    k.add([3], 200, false)
+    k.add([4], 300, true)
+    k.forget(250)
+    assert k.packets.len() == 3 && k.size == 4
+    k.forget(300)
+    assert k.packets.len() == 1 && k.size == 1
 }

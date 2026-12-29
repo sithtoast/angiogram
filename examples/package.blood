@@ -2,6 +2,6 @@
 Package {
     name: "angiogram.examples"
     entry: "angiogram.examples.decode.main"
-    caps: [.Clock, .Env, .Fs, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
     deps: [Dep { name: "angiogram", allow_ffi: true }]
 }

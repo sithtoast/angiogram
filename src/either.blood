@@ -1,0 +1,228 @@
+/// VP8, VP9 and AV1 with a video chip where there's one that can do it, and else with the decoders here.
+///
+/// It doesn't know any chip either: that's up to `open_decoder`. If the chip can't do a size or a number of bits, or stops on the way,
+/// the decoder here goes on from the last keyframe, and gives only what wasn't taken yet. So programs don't notice, except for the time it takes.
+///
+/// Both give the same pictures. What the chip gives with more than 8 bits, or for HDR, is brought down here in the same way as what's
+/// decoded here.
+namespace angiogram
+
+/// A decoder at work, with or without a chip. Release it with `close`.
+pub linear struct EitherDecoder {
+    priv codec: Codec,
+    /// The chip's, as long as it can do it.
+    priv chip: Vec<Decoder>,
+    priv kept: Kept,
+    /// Those here. Only one is used.
+    priv vp8: angiogram.vp8.Decoder,
+    priv vp9: angiogram.vp9.Decoder,
+    priv av1: angiogram.av1.Decoder,
+    /// Nothing can be decoded until there's a keyframe.
+    priv waiting: bool,
+    /// What can be taken, and when the last one was shown that was put there.
+    priv ready: Vec<Picture>,
+    priv last: Option<i64>,
+    priv worked: bool,
+    // What the file says of its brightness and colours, and what the pictures do.
+    priv curve: u32,
+    priv matrix: u32,
+    priv said: Tones,
+    priv shades: angiogram.h265.Shades,
+    priv room: angiogram.h264.Picture,
+}
+
+/// How bright numbers are and how colours are mixed, as H.273 has it, and whether they use the full range.
+@derive(Copy)
+struct Tones { curve: u32 = 2, matrix: u32 = 2, full: bool = false }
+
+/// Added to times on their way through the decoders here, which only count up from 0.
+priv const ZERO: i64 = 1 << 62
+
+/// Decodes VP8, VP9 or AV1. `curve` and `matrix` are what the file says of its brightness and colours, in the numbers of H.273: 2 means that
+/// it doesn't say. With `chip: false`, no chip is looked for. It fails for all other kinds, which are for `open_decoder`.
+pub fn open_either(codec: Codec, curve: u32 = 2, matrix: u32 = 2, chip: bool = true) -> EitherDecoder needs { Chip } fails { Error } {
+    if !is_free(codec) { fail Error { what: "`open_either` is for VP8, VP9 and AV1. `open_decoder` does the others" } }
+    let found = Vec.new_linear<Decoder>()
+    if chip { try { found.push_linear(begin_decoder(codec, true, false, true)?) } catch { Error { .. } => () } }
+    EitherDecoder {
+        codec, chip: move found, kept: Kept {}, vp8: angiogram.vp8.decoder(), vp9: angiogram.vp9.decoder(curve), av1: angiogram.av1.decoder(curve, matrix),
+        waiting: true, ready: [], last: .None, worked: false, curve, matrix, said: Tones { curve, matrix }, shades: angiogram.h265.shades(), room: angiogram.h264.Picture {},
+    }
+}
+
+/// Whether decoding can begin with this packet.
+priv fn EitherDecoder.is_key(d: EitherDecoder, data: [u8]) -> bool {
+    match d.codec { .Vp8 => angiogram.vp8.is_key(data), .Vp9 => angiogram.vp9.is_key(data), _ => angiogram.av1.is_key(data) }
+}
+
+/// Hands over a packet as it is in a file, whose picture is shown at `at`. Those before the first keyframe are skipped, and damaged ones leave out pictures.
+pub fn EitherDecoder.push(mut d: EitherDecoder, data: [u8], at: i64) needs { Chip, std.tasks.Tasks } {
+    let key = d.is_key(data)
+    if d.waiting && !key || data.is_empty() { return }
+    d.waiting = false
+    if d.chip.is_empty() { d.decode_here(data, at); return }
+    if key { d.said = d.tones(data) }
+    d.kept.add(data, at, key)
+    let good = try { d.chip[0].push(data, at, at)?; true } catch { Error { .. } => false }
+    d.take_from_chip()
+    if !good { d.go_on_here() }
+}
+
+/// What a keyframe says of its brightness and colours, together with what the file says. Each of the decoders here has its own way to choose.
+priv fn EitherDecoder.tones(d: EitherDecoder, data: [u8]) -> Tones {
+    let said = Tones { curve: d.curve, matrix: d.matrix }
+    if d.codec == .Vp9 && angiogram.vp9.look(data) is .Some(l) { said.matrix = l.2.to_u32(); said.full = l.3 }
+    if d.codec == .Av1 && angiogram.av1.look(data) is .Some(l) {
+        if d.curve == 2 { said.curve = l.2.to_u32() }
+        if l.3 != 2 { said.matrix = l.3.to_u32() }
+        said.full = l.4
+    }
+    said
+}
+
+priv fn EitherDecoder.take_from_chip(mut d: EitherDecoder) needs { Chip, std.tasks.Tasks } {
+    loop {
+        let got: Option<Picture> = try { d.chip[0].take()? } catch { Error { .. } => .None }
+        let .Some(p) = got else { break }
+        let at = p.at
+        d.worked = true
+        d.finish_picture(move p)
+        d.last = .Some(at)
+        d.kept.forget(at)
+    }
+}
+
+/// Makes what's shown of a picture as the chip gave it.
+priv fn EitherDecoder.finish_picture(mut d: EitherDecoder, move p: Picture) needs { std.tasks.Tasks } {
+    let (w, h, at) = (p.width, p.height, p.at)
+    let (wide, high) = ((w + 1) / 2 * 2, (h + 1) / 2 * 2)
+    // VP8 has no other colours than these.
+    let changes = p.deep || d.codec != .Vp8 && angiogram.h265.needs_shades(d.said.curve, d.said.matrix)
+    if !changes {
+        let pixels = if wide != w || high != h { trimmed(p.pixels, wide, high, w, h, 1) } else { std.mem.replace(mut p.pixels, std.bytes.Bytes.new()) }
+        d.ready.push(plain_picture(move pixels, w, h, at))
+        return
+    }
+    bring_down(p.pixels, wide, high, w, h, p.deep, p.bits, d.said, mut d.shades, mut d.room)
+    d.give(at)
+}
+
+/// Brings a picture with more bits or other colours down to what a common screen shows, just as the decoders here do. `pixels` are `Nv12` or `P010`,
+/// of which the upper `bits` count.
+fn bring_down(pixels: [u8], wide: u64, high: u64, w: u64, h: u64, deep: bool, bits: u64, said: Tones, mut s: angiogram.h265.Shades, mut p: angiogram.h264.Picture) needs { std.tasks.Tasks } {
+    let y: Vec<i16> = Vec.filled(wide * high, 0)
+    let c: Vec<i16> = Vec.filled(wide * high / 2, 0)
+    let down: u32 = 16 - bits.to_u32()
+    std.tasks.par_for_chunks_mut(mut y[..], wide * 32, |n, mut out| { widen(mut out, pixels, n * wide * 32, 1, deep, down) })
+    // First one colour, and then the other.
+    let half = wide * high / 4
+    std.tasks.par_for_chunks_mut(mut c[0..half], wide * 16, |n, mut out| { widen(mut out, pixels, wide * high + n * wide * 32, 2, deep, down) })
+    std.tasks.par_for_chunks_mut(mut c[half..half * 2], wide * 16, |n, mut out| { widen(mut out, pixels, wide * high + n * wide * 32 + 1, 2, deep, down) })
+    angiogram.h265.show(mut y, mut c, [wide, high], w, h, bits.to_i32(), said.curve, said.matrix, said.full, mut s, mut p)
+}
+
+/// Takes every `step`th number from `from` on.
+@overflow(wrap)
+priv fn widen(mut out: [i16], pixels: [u8], from: u64, step: u64, deep: bool, down: u32) {
+    if !deep { for i in 0..out.len() { out[i] = pixels[from + i * step].to_i16() }; return }
+    for i in 0..out.len() {
+        let at: u64 = (from + i * step) * 2
+        out[i] = ((pixels[at].to_u32() | pixels[at + 1].to_u32() << 8) >> down).to_i16()
+    }
+}
+
+priv fn plain_picture(move pixels: std.bytes.Bytes, w: u64, h: u64, at: i64) -> Picture {
+    Picture { pixels: move pixels, width: w, height: h, at, interlaced: false, top_first: true, dot_w: 1, dot_h: 1 }
+}
+
+/// Puts the picture in `room` with those that can be taken, with its two colours next to each other.
+priv fn EitherDecoder.give(mut d: EitherDecoder, at: i64) {
+    let (w, h) = (d.room.w, d.room.h)
+    let (half, low) = ((w + 1) / 2, (h + 1) / 2)
+    if w == 0 || d.room.y.len() < w * h || d.room.u.len() < half * low || d.room.v.len() < half * low { return }
+    let out = std.bytes.Bytes.zeroed(w * h + half * 2 * low)
+    let _ = std.slice.copy_bytes(mut out.slice_mut(0, w * h), d.room.y[0..w * h])
+    mix(d.room.u[0..half * low], d.room.v[0..half * low], mut out.slice_mut(w * h, w * h + half * 2 * low))
+    d.ready.push(plain_picture(move out, w, h, at))
+}
+
+/// The chip can't go on, so the decoder here does. It begins with the last keyframe that was shown.
+priv fn EitherDecoder.go_on_here(mut d: EitherDecoder) needs { Chip, std.tasks.Tasks } {
+    d.drop_chip()
+    let kept = std.mem.replace(mut d.kept, Kept {})
+    d.waiting = kept.lost || kept.packets.is_empty()
+    for p in kept.packets { d.decode_here(p.data, p.at) }
+}
+
+priv fn EitherDecoder.drop_chip(mut d: EitherDecoder) needs { Chip } {
+    let old = std.mem.replace(mut d.chip, Vec.new_linear<Decoder>())
+    Vec.drain_with(move old) { move c => Decoder.close(move c) }
+}
+
+priv fn EitherDecoder.decode_here(mut d: EitherDecoder, data: [u8], at: i64) needs { std.tasks.Tasks } {
+    match d.codec {
+        .Vp8 => {
+            // Nothing at all means the same picture again.
+            if d.vp8.decode(data) && angiogram.vp8.is_shown(data) { d.vp8.picture(mut d.room); d.give_new(at) }
+            return
+        },
+        .Vp9 => d.vp9.decode(data, (at + ZERO).to_u64()),
+        _ => d.av1.decode(data, (at + ZERO).to_u64()),
+    }
+    d.take_from_here()
+}
+
+priv fn EitherDecoder.take_from_here(mut d: EitherDecoder) needs { std.tasks.Tasks } {
+    if d.codec == .Vp8 { return }
+    loop {
+        let got: Option<u64> = if d.codec == .Vp9 { d.vp9.picture(mut d.room) } else { d.av1.picture(mut d.room) }
+        let .Some(at) = got else { break }
+        d.give_new(at.to_i64() - ZERO)
+    }
+}
+
+/// As `give`, but not for what the chip gave already.
+priv fn EitherDecoder.give_new(mut d: EitherDecoder, at: i64) {
+    if d.last is .Some(l) && at <= l { return }
+    // From here on, only this decoder gives pictures, so what it gives is new.
+    d.last = .None
+    d.give(at)
+}
+
+/// The next picture, as `Nv12`, or `None` if it isn't there yet. They come in the order they're shown. Take them all after each `push`.
+pub fn EitherDecoder.take(mut d: EitherDecoder) -> Option<Picture> { if d.ready.is_empty() { .None } else { try { .Some(d.ready.remove(0)?) } catch { std.NotFound {} => .None } } }
+
+/// No more will be pushed. All that's left can be taken after it.
+pub fn EitherDecoder.finish(mut d: EitherDecoder) needs { Chip, std.tasks.Tasks } {
+    if !d.chip.is_empty() {
+        d.chip[0].finish()
+        d.take_from_chip()
+        if d.chip[0].cut_off { d.go_on_here() }
+    }
+    if d.chip.is_empty() {
+        match d.codec { .Vp9 => d.vp9.end(), .Av1 => d.av1.end(), _ => () }
+        d.take_from_here()
+    }
+    d.waiting = true
+}
+
+/// Goes on somewhere else, or after `finish`. What wasn't taken is gone, and the next packet has to be a keyframe.
+pub fn EitherDecoder.restart(mut d: EitherDecoder) needs { Chip } {
+    if !d.chip.is_empty() { d.chip[0].restart() }
+    d.kept.clear()
+    d.vp8.reset()
+    d.vp9.reset()
+    d.av1.reset()
+    d.ready.clear()
+    d.last = .None
+    d.waiting = true
+}
+
+/// Whether the video chip does the work. It's only known after the first picture.
+pub fn EitherDecoder.uses_chip(d: EitherDecoder) -> bool { !d.chip.is_empty() && d.worked }
+
+/// Stops the decoder. What wasn't taken is gone.
+pub fn EitherDecoder.close(move d: EitherDecoder) needs { Chip } {
+    let EitherDecoder { chip, .. } = move d
+    Vec.drain_with(move chip) { move c => Decoder.close(move c) }
+}

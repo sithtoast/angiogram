@@ -299,6 +299,23 @@ priv fn is_woven(heads: [u8]) -> bool {
     woven
 }
 
+/// Whether the picture in a packet holds two moments, and if so, whether the even rows come first. Its headers have to be known.
+pub fn Decoder.moments_in(d: Decoder, p: [u8]) -> (bool, bool) {
+    let f = d.job.film
+    for u in units(p) {
+        if u.kind != PICTURE { continue }
+        let b = bits(u.data)
+        if !f.woven || !b.bit(u.data) { return (false, true) }
+        if b.bit(u.data) { b.at += 3 } else { let _ = read_kind(mut b, u.data) }
+        if f.counts { b.at += 8 }
+        return (true, !f.repeats || f.whole_only || b.bit(u.data))
+    }
+    (false, true)
+}
+
+/// Whether pictures are stored with less contrast than they're shown with. It's not known of chips whether they undo that.
+pub fn Decoder.spreads(d: Decoder) -> bool { d.job.film.spread[0] >= 0 || d.job.film.spread[1] >= 0 }
+
 /// Takes in the headers that a file has before the first packet, or that are in one.
 pub fn Decoder.header(mut d: Decoder, p: [u8]) { for u in units(p) { d.take_header(u) } }
 
