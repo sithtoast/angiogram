@@ -1,6 +1,6 @@
 # Angiogram
 
-Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no C and no FFmpeg in it. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or through NVIDIA's driver on Linux (NVDEC and NVENC). Programs don't have to know which.
+Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no FFmpeg in it, and the only C passes calls on to NVIDIA's driver, as Blood can't call what it only finds at run time. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or through NVIDIA's driver on Linux (NVDEC and NVENC). Programs don't have to know which.
 
 | | On a Mac | On Linux with an NVIDIA chip | On Linux without one |
 |---|---|---|---|
@@ -38,16 +38,16 @@ build/decode < in.ts | build/encode out.h264 6000000
 To add it to a package of yours:
 
 ```sh
-blood pkg add github:sithtoast/angiogram@v0.5.0 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
+blood pkg add github:sithtoast/angiogram@v0.5.1 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
   --allow-callback angiogram_nvidia_header --allow-callback angiogram_nvidia_coded --allow-callback angiogram_nvidia_shown
 ```
 
-Blood refuses to add it without those: they allow its calls to macOS and to NVIDIA's driver, and the functions that those call back, two for macOS and three for NVIDIA. For Linux, `lib/jumps.c` is built too. It's assembler in spite of its name. You can also write it in your `package.blood` yourself:
+Blood refuses to add it without those: they allow its calls to macOS and to NVIDIA's driver, and the functions that those call back, two for macOS and three for NVIDIA. For Linux, `lib/calls.c` is built too. You can also write it in your `package.blood` yourself:
 
 ```blood
 deps: [Dep {
     name: "angiogram"
-    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.5.0" }
+    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.5.1" }
     allow_ffi: true
     allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"]
 }]
@@ -150,7 +150,7 @@ while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
 ```
 
 - `angiogram.av1.decoder(curve, matrix)` and `angiogram.vp9.decoder(curve)` take what the file says of its brightness and colours, in the numbers of H.273. 2 means that it doesn't say.
-- A program that uses `av1`, `vp9` or `h265` has to let Angiogram use the processor's cores: write `caps: [.Scheduler]` next to `allow_ffi: true` in its `Dep`, and put `std.tasks.PoolTasks` in your `provide`. All others need neither.
+- A program that uses `av1`, `vp9` or `h265` has to let Angiogram use the processor's cores: add it with `--caps=Scheduler` too, or write `caps: [.Scheduler]` next to `allow_ffi: true` in its `Dep` and run `blood pkg lock`. Also put `std.tasks.PoolTasks` in your `provide`. All others need neither.
 - `angiogram.h265.decoder()` wants `set_up` first, with what the file has for it (`hvcC`). That gives how many bytes say how long each part of a packet is, for `decode(data, size, time)`, or nothing if it's of a kind that can't be decoded.
 - `angiogram.vp8` gives each picture right away: `decode(data)`, and then `picture(mut p)` if that and `is_shown(data)` are true.
 - `is_key` says whether a packet can be started with, `look` what the pictures are like (not for VP8), and `reset` begins anew somewhere else.
@@ -185,7 +185,7 @@ The places and numbers for NVIDIA's driver follow its public definitions, and no
 
 ## Testing
 
-After a change, run `tools/check`. For Linux and NVIDIA, there's a made-up driver, which also reports what a real one might not forgive. It needs Docker, FFmpeg and a `CC` that links for Linux:
+After a change, run `tools/check`, with `LINUX_CC` set to a compiler that links for Linux if you have one. For Linux and NVIDIA, there's a made-up driver, which also reports what a real one might not forgive. It needs Docker, FFmpeg and a `CC` that links for Linux:
 
 ```sh
 test/nvidia/build CC aarch64 build/driver       # or x86_64

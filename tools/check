@@ -1,6 +1,7 @@
 #!/bin/sh
 # Does angiogram work with this Blood? Usage: tools/check
 # It works in a copy, and needs a Mac. With ffmpeg there, it also compares pictures with FFmpeg's.
+# With LINUX_CC, a compiler that links for Linux on x86-64, it also builds a project for that. LINUX=aarch64 is for the other kind.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 root=$PWD
@@ -153,4 +154,9 @@ END
 fetch_and_run() { cd "$work/user" && blood pkg lock && blood pkg fetch && blood build user.main -o "$work/used" && "$work/used"; }
 export BLOOD_PKG_ALLOW_LOCAL=1 BLOOD_PKG_CACHE="$work/pkgs"
 try "a project that fetches it runs" fetch_and_run
+# There, C files may have no assembler in them.
+plain_c() { for p in x86_64 aarch64; do clang --target=$p-linux-gnu -ffreestanding -fno-gnu-inline-asm -Wall -Wextra -Werror -c "$work/angiogram/lib/calls.c" -o "$work/calls.o" || return 1; done; }
+try "its C file is allowed there" plain_c
+fetch_for_linux() { cd "$work/user" && BLOOD_CC=$LINUX_CC blood build user.main --target "${LINUX:-x86_64}-unknown-linux-gnu" -o "$work/used-linux"; }
+[ -n "${LINUX_CC:-}" ] && try "a project that fetches it builds for Linux" fetch_for_linux
 [ ! -e "$work/failed" ]

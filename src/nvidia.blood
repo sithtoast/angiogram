@@ -32,7 +32,7 @@ pub shareable extern service Nvidia {
     priv fn read(@ptr mut out: [u8], from: u64, n: u64) -> u64 = "memcpy"
     @target(os: "linux")
     priv fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy"
-    // The tables in lib/jumps.c.
+    // The tables in lib/calls.c.
     @target(os: "linux")
     priv fn table() -> u64 = "angiogram_nvidia_table"
     @target(os: "linux")
@@ -217,11 +217,10 @@ priv fn nvidia_find() needs { Nvidia } fails { Error } {
     if made != 0 || missing { fail Error { what: "NVIDIA's driver has no encoder that can be used", code: made } }
 }
 
-/// Whether the function of this row was found. Until then it's the one that all begin with.
+/// Whether the function of this row was found.
 priv fn found_at(row: u64) -> bool needs { Nvidia } {
     if !(std.os.target() is .Linux) { return false }
-    // Not the same as the row before it, which is found first.
-    get_u64(row + 8) != get_u64(row - 8)
+    get_u64(row + 8) != 0
 }
 
 // Each thing that's handed over says which version of it that is.
