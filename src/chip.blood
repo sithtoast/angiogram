@@ -21,7 +21,7 @@ pub fn find_chip() -> ChipInfo needs { Chip } fails { Error } {
         for codec in [Codec.H264, Codec.Hevc] {
             try { let e = mac_encoder(Options { width: 640, height: 360, codec })?; e.close(); encodes.push(codec) } catch { Error { what, .. } => { trouble = what } }
         }
-        return ChipInfo { name: "the Mac's video chip", decodes: [.Mpeg2, .H264, .Hevc], trouble: if encodes.is_empty() { trouble } else { "" }, encodes }
+        return ChipInfo { name: mac_name(), decodes: [.Mpeg2, .H264, .Hevc], trouble: if encodes.is_empty() { trouble } else { "" }, encodes }
     }
     let link = nvidia_link()?
     let decodes: Vec<Codec> = []
@@ -39,6 +39,16 @@ pub fn find_chip() -> ChipInfo needs { Chip } fails { Error } {
     let name = link.name()
     link.close()
     ChipInfo { name, decodes, trouble: if encodes.is_empty() { trouble } else { "" }, encodes }
+}
+
+/// What Apple calls the chip, such as "Apple M4". The video chip is a part of it, and has no name of its own.
+priv fn mac_name() -> str needs { Mac } {
+    let usual = "the Mac's video chip"
+    if !(std.os.target() is .MacOs) { return usual }
+    let said: [u8; 64] = [0; 64]
+    let n: u64 = 64
+    if Mac.system(c"machdep.cpu.brand_string", mut said, mut n, 0, 0) != 0 || n < 2 || n > 64 { return usual }
+    try { said[..n - 1].to_str()? } catch { _ => usual }
 }
 
 priv fn nvidia_end(session: u64) needs { Nvidia } {

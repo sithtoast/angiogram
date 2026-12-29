@@ -21,7 +21,7 @@ Package {
             "VTCompressionSessionPrepareToEncodeFrames", "VTDecompressionSessionCanAcceptFormatDescription",
             "VTDecompressionSessionCreate", "VTDecompressionSessionDecodeFrame", "VTDecompressionSessionInvalidate",
             "VTDecompressionSessionWaitForAsynchronousFrames", "VTSessionCopyProperty", "VTSessionSetProperty", "dlsym", "memcpy",
-            "calloc", "dlopen", "free",
+            "calloc", "dlopen", "free", "sysctlbyname",
             "angiogram_*",
         ]
         macos: Link { frameworks: ["VideoToolbox", "CoreVideo", "CoreMedia", "CoreFoundation"] }

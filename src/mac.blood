@@ -89,6 +89,8 @@ pub shareable extern service Mac {
     priv fn find(from: i64, name: std.ffi.CStr) -> u64 = "dlsym"
     @target(os: "macos")
     priv fn get(@ptr mut out: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    @target(os: "macos")
+    priv fn system(name: std.ffi.CStr, @ptr mut out: [u8], mut n: u64, set: u64, size: u64) -> i32 = "sysctlbyname"
     /// `got_picture`, in `mac_decoder.blood`.
     @target(os: "macos") @c_symbol("angiogram_got_picture")
     priv fn got_picture_address() -> std.ffi.CFn<Callback>
