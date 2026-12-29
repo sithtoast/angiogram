@@ -115,8 +115,8 @@ cat >"$work/user/package.blood" <<END
 Package {
     name: "user"
     entry: "user.main"
-    caps: [.Stdio]
-    deps: [Dep { name: "angiogram", source: .Git { url: "file://$work/angiogram", rev: "$commit" }, allow_ffi: true, allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"] }]
+    caps: [.Scheduler, .Stdio]
+    deps: [Dep { name: "angiogram", source: .Git { url: "file://$work/angiogram", rev: "$commit" }, allow_ffi: true, caps: [.Scheduler], allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"] }]
 }
 END
 cat >"$work/user/src/user.blood" <<'END'
@@ -136,9 +136,17 @@ fn count(chip: bool) -> u64 needs { angiogram.Chip } fails { angiogram.Error } {
     while d.take()? is .Some(_) { got += 1 }
     got
 }
+/// A decoder that works by itself, which has nothing to show of nothing.
+fn quiet() -> bool needs { std.tasks.Tasks } {
+    let v = angiogram.av1.decoder(2, 2)
+    let p = angiogram.h264.Picture {}
+    v.decode([], 0)
+    v.end()
+    v.picture(mut p).is_none()
+}
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { angiogram.Chip } {
-        try { if count(true)? == 10 && count(false)? == 10 { 0 } else { 1 } } catch { angiogram.Error { what, .. } => { std.sys.Stdio.eprintln(what); 1 } }
+    provide { angiogram.Chip, std.tasks.PoolTasks } {
+        try { if count(true)? == 10 && count(false)? == 10 && quiet() { 0 } else { 1 } } catch { angiogram.Error { what, .. } => { std.sys.Stdio.eprintln(what); 1 } }
     }
 }
 END

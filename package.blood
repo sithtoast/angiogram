@@ -1,9 +1,9 @@
 /// `angiogram`: decodes, deinterlaces and encodes video, in Blood alone. What it doesn't do itself goes straight to the video chip:
 /// through macOS, or through NVIDIA's driver on Linux. There is no C here. `lib/jumps.c` is assembler in spite of its name; it says why.
+/// There are no `caps` here on purpose: only the decoders for HEVC, VP9 and AV1 need `.Scheduler`, so only who uses those has to allow it.
 Package {
     name: "angiogram"
-    version: "0.4.0"
-    caps: []
+    version: "0.5.0"
     ffi: Ffi {
         symbols: [
             "CFBooleanGetValue", "CFDataCreate", "CFDataGetBytePtr", "CFDictionaryCreateMutable", "CFDictionaryGetValue",

@@ -6,10 +6,11 @@ Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and enc
 |---|---|---|---|
 | Decoding H.264 | The chip, or the decoder here | The chip, or the decoder here | The decoder here |
 | Decoding interlaced H.264 | The decoder here | The chip, or the decoder here | The decoder here |
-| Decoding HEVC | The chip, or macOS's own decoder | The chip | Not possible |
+| Decoding HEVC | The chip, or macOS's own decoder | The chip | Only by itself, as below |
 | Decoding MPEG-2 | macOS's own decoder | The chip | Not possible |
 | Decoding MPEG-4 (Xvid, DivX) | The decoder here | The decoder here | The decoder here |
 | Decoding VC-1 (Blu-ray, HD DVD) | The decoder here | The decoder here | The decoder here |
+| Decoding VP8, VP9, AV1, and HEVC without a chip | [By themselves](#vp8-vp9-av1-and-hevc-without-a-chip) | By themselves | By themselves |
 | Deinterlacing | Here | Here | Here |
 | Encoding H.264 and HEVC | The chip | The chip | Not possible |
 
@@ -132,13 +133,37 @@ It makes the very same pictures as FFmpeg with the standard's sample streams tha
 - pieces from far above or below an interlaced picture
 - pictures between two others right after a fade and a repeated picture
 
+### VP8, VP9, AV1, and HEVC without a chip
+
+These four work by themselves so far: `open_decoder` doesn't know them, as they need `std.tasks.Tasks` to use all processor cores (VP8 doesn't). Each takes the packets as MKV, WebM and MP4 have them, in the order they're decoded, and gives pictures in the order they're shown.
+
+```blood
+let v = angiogram.av1.decoder(2, 2)
+let p = angiogram.h264.Picture {}
+for packet in packets {
+    v.decode(packet.data, packet.time)
+    while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
+}
+v.end()
+while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
+```
+
+- `angiogram.av1.decoder(curve, matrix)` and `angiogram.vp9.decoder(curve)` take what the file says of its brightness and colours, in the numbers of H.273. 2 means that it doesn't say.
+- A program that uses `av1`, `vp9` or `h265` has to let Angiogram use the processor's cores: write `caps: [.Scheduler]` next to `allow_ffi: true` in its `Dep`, and put `std.tasks.PoolTasks` in your `provide`. All others need neither.
+- `angiogram.h265.decoder()` wants `set_up` first, with what the file has for it (`hvcC`). That gives how many bytes say how long each part of a packet is, for `decode(data, size, time)`, or nothing if it's of a kind that can't be decoded.
+- `angiogram.vp8` gives each picture right away: `decode(data)`, and then `picture(mut p)` if that and `is_shown(data)` are true.
+- `is_key` says whether a packet can be started with, `look` what the pictures are like (not for VP8), and `reset` begins anew somewhere else.
+- Pictures come out as 4:2:0 with 8 bits, whatever they had. HDR and wide colours are brought down to a common screen. `exactly` gives them as they were stored instead, to compare.
+- VP9 can have any of its profiles, with up to 12 bits and full colours. AV1 has its film grain. HEVC is for Main and Main 10, as films and broadcasts have it.
+- Damage does no harm, and the pictures are whole again from the next keyframe.
+
 ### Only the decoders here
 
-`angiogram.h264`, `angiogram.mpeg4` and `angiogram.vc1` work by themselves and call nothing of the system. In `angiogram.h264`, `decoder()` puts pictures in order by what the video says, for players, and `live_decoder()` gives each as soon as it's made. Its pictures say whether they hold two moments (`interlaced`) and which rows come first (`top_first`), as each can differ: H.264 can mix whole pictures, woven ones, and halves that come one after the other.
+`angiogram.h264`, `angiogram.mpeg4` and `angiogram.vc1` work by themselves and call nothing of the system. In `angiogram.h264`, `decoder()` puts pictures in order by what the video says, for players, and `live_decoder()` gives each as soon as it's made. Its pictures say whether they hold two moments (`interlaced`) and which rows come first (`top_first`), as each can differ: H.264 can mix whole pictures, woven ones, and halves that come one after the other. The other four above need nothing but `std.tasks.Tasks`.
 
 ## What it can't do
 
-- Encode HDR or 10 bits, or turn HDR into plain colour. H.264 with 10 bits comes out with 8.
+- Encode HDR or 10 bits. `open_decoder` doesn't turn HDR into plain colour either; the decoders that work by themselves do. H.264 with 10 bits comes out with 8.
 - Sound, or files such as MP4 and MPEG-TS. It's for the video stream only.
 - Resize pictures.
 - MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.
@@ -147,7 +172,9 @@ It makes the very same pictures as FFmpeg with the standard's sample streams tha
 
 ## Licence
 
-[MIT](LICENSE). The H.264 decoder comes from [Bloodamp](https://github.com/sithtoast/bloodamp), by the same author, who put this copy under MIT. It follows Recommendation ITU-T H.264, and its tables come from there. The MPEG-4 decoder was written for this package. It follows ISO/IEC 14496-2, and its tables come from there. So was the VC-1 decoder, which follows SMPTE ST 421:2013. Patents may still cover H.264, HEVC and VC-1 in some countries.
+[MIT](LICENSE), and the tables of numbers for VP8, VP9 and AV1 come from others under licences that allow this. [THIRD-PARTY.md](THIRD-PARTY.md) has their notices, which have to come with every copy, and so does [PATENTS-AV1.txt](PATENTS-AV1.txt), by which the members of the Alliance for Open Media license their patents on AV1.
+
+The decoders for H.264, HEVC, VP8, VP9 and AV1 come from [Bloodamp](https://github.com/sithtoast/bloodamp), by the same author, who put these copies under MIT. The first two follow Recommendations ITU-T H.264 and H.265, and their tables come from there. VP8 follows RFC 6386, and VP9 and AV1 their Bitstream & Decoding Process Specifications. The MPEG-4 decoder was written for this package. It follows ISO/IEC 14496-2, and its tables come from there. So was the VC-1 decoder, which follows SMPTE ST 421:2013. Patents may still cover H.264, HEVC and VC-1 in some countries.
 
 The places and numbers for NVIDIA's driver follow its public definitions, and nothing of NVIDIA's is in here.
 
