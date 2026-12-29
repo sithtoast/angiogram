@@ -1,19 +1,24 @@
 # Angiogram
 
-Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no C and no FFmpeg in it. What it doesn't do itself goes straight to macOS (VideoToolbox).
+Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no C and no FFmpeg in it. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or through NVIDIA's driver on Linux (NVDEC and NVENC). Programs don't have to know which.
 
-| | Done by |
-|---|---|
-| Decoding H.264 | The video chip, or the decoder here |
-| Decoding interlaced H.264 | The decoder here |
-| Decoding HEVC | The video chip, or macOS's own decoder |
-| Decoding MPEG-2 | macOS's own decoder |
-| Decoding MPEG-4 (Xvid, DivX) | The decoder here |
-| Decoding VC-1 (Blu-ray, HD DVD) | The decoder here |
-| Deinterlacing | Here |
-| Encoding H.264 and HEVC | The video chip |
+| | On a Mac | On Linux with an NVIDIA chip | On Linux without one |
+|---|---|---|---|
+| Decoding H.264 | The chip, or the decoder here | The chip, or the decoder here | The decoder here |
+| Decoding interlaced H.264 | The decoder here | The chip, or the decoder here | The decoder here |
+| Decoding HEVC | The chip, or macOS's own decoder | The chip | Not possible |
+| Decoding MPEG-2 | macOS's own decoder | The chip | Not possible |
+| Decoding MPEG-4 (Xvid, DivX) | The decoder here | The decoder here | The decoder here |
+| Decoding VC-1 (Blu-ray, HD DVD) | The decoder here | The decoder here | The decoder here |
+| Deinterlacing | Here | Here | Here |
+| Encoding H.264 and HEVC | The chip | The chip | Not possible |
 
-It needs Blood 0.0.22, and Apple silicon with macOS 15 or later. Elsewhere it compiles, but only decoding H.264, MPEG-4 and VC-1 and deinterlacing are meant to work, and that hasn't been run yet.
+It needs Blood 0.0.22, and one of these:
+
+- Apple silicon with macOS 15 or later.
+- Linux on x86-64 or arm64. For the chip, NVIDIA's driver has to be there, version 471 or newer. It's only looked for while a program runs, so programs start without it, too. **So far this was only tested against a made-up driver, and not with a real chip.** See [`test/nvidia`](test/nvidia).
+
+For Windows it isn't meant yet.
 
 ## Try it
 
@@ -25,7 +30,7 @@ blood build angiogram.examples.encode.main -o build/encode
 build/decode < in.ts | build/encode out.h264 6000000
 ```
 
-`decode nochip` leaves the video chip out of it, and `hevc` as a third argument has `encode` make HEVC.
+`decode nochip` leaves the video chip out of it where it can, and `hevc` as a third argument has `encode` make HEVC.
 
 ## Use it
 
@@ -35,7 +40,7 @@ To add it to a package of yours:
 blood pkg add github:sithtoast/angiogram@v0.3.1 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame
 ```
 
-Blood refuses to add it without those three: they allow its calls to macOS, and the two functions that macOS calls back. You can also write it in your `package.blood` yourself:
+Blood refuses to add it without those three: they allow its calls to macOS, and the two functions that macOS calls back. From version 0.4 on, there are three more for NVIDIA's driver, as below, and `lib/jumps.c` is built for Linux. It's assembler in spite of its name. You can also write it in your `package.blood` yourself:
 
 ```blood
 deps: [Dep {
@@ -46,7 +51,16 @@ deps: [Dep {
 }]
 ```
 
-Then put `angiogram.Chip` in the `provide` of your `main`.
+Then put `angiogram.Chip` in the `provide` of your `main`, and in the `needs` of what calls it. That's the way to the video chip, whoever made it. Other chips can be added to it later, and programs stay as they are.
+
+`find_chip` says which chip there is and what it can do, or why there's none:
+
+```blood
+let c = angiogram.find_chip()?
+if c.encodes.contains(.H264) { say("video is encoded by the ${c.name}") }
+```
+
+It takes a moment, so ask once. `open_decoder` and `open_encoder` look for themselves, and fail with the reason if there's nothing that can do it.
 
 ### Decoding
 
@@ -65,12 +79,12 @@ while d.take()? is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
 - Times are in ticks of 1/90000 second, as in broadcast video. `take` goes by them to give the pictures in the order they're shown, as early as that's certain.
 - Pictures come as `Nv12`: 4:2:0 with 8 bits, without gaps between the rows.
 - Joining midway is fine: it begins at the next keyframe, and `skipped` says how many went by.
-- Damaged data doesn't end anything, and `damaged` counts it. The chip leaves out all pictures from there to the next keyframe. `open_decoder(.H264, chip: false)` leaves the chip out of it, which hides most damage instead. Interlaced H.264, MPEG-2, MPEG-4 and VC-1 never use the chip.
+- Damaged data doesn't end anything, and `damaged` counts it. A Mac's chip leaves out all pictures from there to the next keyframe. `open_decoder(.H264, chip: false)` leaves the chip out of it, which hides most damage instead. NVIDIA's hides it by itself.
 - The size can change on the way. Look at each picture's `width` and `height`.
 - `dot_w` and `dot_h` say how wide and high a dot is. Older channels often have dots that aren't square.
 - HEVC can come with all its 10 bits: `open_decoder(.Hevc, deep: true)`. Pictures are then `P010`: like `Nv12`, but each number has two bytes, with the 10 bits at the upper end. Without `deep`, 10 bits become 8.
 - `light` says whether HEVC is HDR (`Pq` or `Hlg`). The numbers stay as they are in the video: bringing HDR down to a common screen is up to you.
-- `take_raw` gives a picture where macOS has it, as a `CVPixelBuffer`, without copying it. That's for showing it with Metal or Core Image. Close it soon. Pictures that the decoders here make have no such place, so it fails for them, and `take` still gives them.
+- `take_raw` gives a picture where its maker has it, without copying it. `place` says what that is: so far only a `CVPixelBuffer` on a Mac, for showing it with Metal or Core Image. There can be other kinds later, so end a `match` over it with `_`. Close it soon. Pictures from NVIDIA's chip and from the decoders here only come as copies, so it fails for them, and `take` still gives them.
 - When the times jump back, as when a source begins again, it goes on at the next keyframe. `restart` does that too, but drops what wasn't taken.
 
 ### Deinterlacing
@@ -96,7 +110,8 @@ while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 - `dot_w` and `dot_h` are for older video whose dots aren't square, and for H.264 only.
 - `push_key` makes a keyframe now, such as when someone changes to this channel.
 - `reorder` looks better for the same bits and adds delay. Then go by `decode_at` for the order.
-- `live` asks the chip to keep up. It may leave pictures out, and `missing` says how many.
+- `live` asks the chip to keep up. A Mac's may leave pictures out, and `missing` says how many. With NVIDIA's, one picture stays under way instead of three.
+- NVIDIA's driver only allows so many encoders at once on most chips. `open_encoder` says so when there's no room for another.
 - It never falls back to encoding without the chip. `open_encoder` fails instead.
 
 ### MPEG-4
@@ -119,7 +134,7 @@ It makes the very same pictures as FFmpeg with the standard's sample streams tha
 
 ### Only the decoders here
 
-`angiogram.h264`, `angiogram.mpeg4` and `angiogram.vc1` work by themselves and call nothing of macOS. In `angiogram.h264`, `decoder()` puts pictures in order by what the video says, for players, and `live_decoder()` gives each as soon as it's made. Its pictures say whether they hold two moments (`interlaced`) and which rows come first (`top_first`), as each can differ: H.264 can mix whole pictures, woven ones, and halves that come one after the other.
+`angiogram.h264`, `angiogram.mpeg4` and `angiogram.vc1` work by themselves and call nothing of the system. In `angiogram.h264`, `decoder()` puts pictures in order by what the video says, for players, and `live_decoder()` gives each as soon as it's made. Its pictures say whether they hold two moments (`interlaced`) and which rows come first (`top_first`), as each can differ: H.264 can mix whole pictures, woven ones, and halves that come one after the other.
 
 ## What it can't do
 
@@ -134,4 +149,17 @@ It makes the very same pictures as FFmpeg with the standard's sample streams tha
 
 [MIT](LICENSE). The H.264 decoder comes from [Bloodamp](https://github.com/sithtoast/bloodamp), by the same author, who put this copy under MIT. It follows Recommendation ITU-T H.264, and its tables come from there. The MPEG-4 decoder was written for this package. It follows ISO/IEC 14496-2, and its tables come from there. So was the VC-1 decoder, which follows SMPTE ST 421:2013. Patents may still cover H.264, HEVC and VC-1 in some countries.
 
-After a change, run `tools/check`.
+The places and numbers for NVIDIA's driver follow its public definitions, and nothing of NVIDIA's is in here.
+
+## Adding another chip
+
+`src/decoder.blood` and `src/encoder.blood` don't know any chip. They keep pictures in order, wait for keyframes, and hand the work to a maker: `mac_decoder.blood`, `nvidia_decoder.blood`, or a decoder here. A new one, such as Vulkan's video functions for AMD, Intel and NVIDIA on Linux and Windows, needs a file of its own for each, its calls in the bundle `Chip`, and a line where the others are chosen and called. If it keeps pictures where they can be shown without copying, that's another kind of `Place`.
+
+## Testing
+
+After a change, run `tools/check`. For Linux and NVIDIA, there's a made-up driver, which also reports what a real one might not forgive. It needs Docker, FFmpeg and a `CC` that links for Linux:
+
+```sh
+test/nvidia/build CC aarch64 build/driver       # or x86_64
+test/nvidia/check.py arm64 build/linux build/driver   # with `decode` and `encode` for Linux in build/linux
+```

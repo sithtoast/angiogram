@@ -9,21 +9,25 @@ pub struct ChipInfo {
     pub decodes: Vec<Codec>,
     /// What it can encode.
     pub encodes: Vec<Codec>,
+    /// Why it can't encode anything, or nothing.
+    pub trouble: str = "",
 }
 
 /// Looks for the video chip, and asks it. It fails if there's none that can be used, and says why. It takes a moment, so ask once.
 pub fn find_chip() -> ChipInfo needs { Chip } fails { Error } {
     if std.os.target() is .MacOs {
         let encodes: Vec<Codec> = []
+        let trouble = ""
         for codec in [Codec.H264, Codec.Hevc] {
-            try { let e = mac_encoder(Options { width: 640, height: 360, codec })?; e.close(); encodes.push(codec) } catch { Error { .. } => () }
+            try { let e = mac_encoder(Options { width: 640, height: 360, codec })?; e.close(); encodes.push(codec) } catch { Error { what, .. } => { trouble = what } }
         }
-        return ChipInfo { name: "the Mac's video chip", decodes: [.Mpeg2, .H264, .Hevc], encodes }
+        return ChipInfo { name: "the Mac's video chip", decodes: [.Mpeg2, .H264, .Hevc], trouble: if encodes.is_empty() { trouble } else { "" }, encodes }
     }
     let link = nvidia_link()?
     let decodes: Vec<Codec> = []
     for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc] { if nvidia_can_decode(link, codec, 0) { decodes.push(codec) } }
     let encodes: Vec<Codec> = []
+    let trouble = "it has no encoder"
     try {
         let session = nvidia_session(link)?
         link.enter()
@@ -31,10 +35,10 @@ pub fn find_chip() -> ChipInfo needs { Chip } fails { Error } {
         if nvidia_has(session, NVIDIA_HEVC) { encodes.push(.Hevc) }
         nvidia_end(session)
         link.leave()
-    } catch { Error { .. } => () }
+    } catch { Error { what, .. } => { trouble = what } }
     let name = link.name()
     link.close()
-    ChipInfo { name, decodes, encodes }
+    ChipInfo { name, decodes, trouble: if encodes.is_empty() { trouble } else { "" }, encodes }
 }
 
 priv fn nvidia_end(session: u64) needs { Nvidia } {
