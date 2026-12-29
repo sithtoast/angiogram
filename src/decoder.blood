@@ -1,4 +1,13 @@
-/// Turns MPEG-2, MPEG-4, VC-1, H.264 or HEVC into pictures: with the video chip of a Mac, with macOS's own decoders, or with those here.
+/// Turns MPEG-2, MPEG-4, VC-1, H.264 or HEVC into pictures.
+///
+/// This part doesn't know any chip. It reads what the data says, skips to the next keyframe where it has to, and gives the
+/// pictures in the order they're shown. The pictures themselves come from one of these makers:
+/// - the decoders here, in `h264.blood`, `mpeg4.blood` and `vc1.blood`
+/// - a Mac, in `mac_decoder.blood`
+/// - an NVIDIA chip, in `nvidia_decoder.blood`
+///
+/// Another one, such as Vulkan's for all chips, only needs a file of its own, a line in `open_decoder`, `Decoder.push`,
+/// `Decoder.flush` and `Decoder.close` each, and its calls in the bundle `Chip`. Programs stay as they are.
 namespace angiogram
 
 /// How many pictures can wait to be taken.
@@ -30,10 +39,17 @@ pub struct Picture {
     pub light: Light = .Plain,
 }
 
-/// A decoded picture where macOS has it, such as in the video chip's memory. Nothing was copied. Release it with `close`, soon: the chip only has so many.
+/// Where a picture lies that wasn't copied. There can be more kinds later, so end a `match` with `_`.
+@derive(Copy, Eq, Show)
+pub enum Place {
+    /// The address of a `CVPixelBuffer`, for macOS's own calls.
+    PixelBuffer(u64),
+}
+
+/// A decoded picture where its maker has it, such as in the video chip's memory. Nothing was copied. Release it with `close`, soon: the chip only has so many.
 pub linear struct RawPicture {
-    /// A `CVPixelBuffer`, for macOS's own calls. It's there until `close`; whoever needs it longer has to retain it.
-    pub buffer: u64,
+    /// It's there until `close`; whoever needs it longer has to retain it.
+    pub place: Place,
     pub width: u64,
     pub height: u64,
     pub at: i64,
@@ -41,9 +57,9 @@ pub linear struct RawPicture {
     pub light: Light,
 }
 
-pub fn RawPicture.close(move p: RawPicture) needs { Mac } {
-    let RawPicture { buffer, .. } = move p
-    drop_it(buffer)
+pub fn RawPicture.close(move p: RawPicture) needs { Chip } {
+    let RawPicture { place, .. } = move p
+    match place { .PixelBuffer(buffer) => drop_it(buffer) }
 }
 
 /// A decoded picture. macOS still has it as `raw`, or it's in `made`.
@@ -51,18 +67,14 @@ priv struct Held { turn: u64, at: i64, raw: u64, made: Option<Picture>, interlac
 
 /// A decoder at work. Release it with `close`.
 pub linear struct Decoder {
-    /// 0 until the headers were seen.
-    priv session: u64,
-    priv format: u64,
-    /// Where macOS puts what it decoded.
-    priv queue: u64,
+    /// macOS, on a Mac.
+    priv mac: Vec<MacDecoder>,
+    /// An NVIDIA chip, if there's one that should do it.
+    priv nvidia: Vec<NvidiaDecoder>,
     priv headers: Headers,
     priv chip: bool,
-    /// The shape of a dot, for H.264 and HEVC.
-    priv dot: (u64, u64),
-    /// Whether pictures have 10 bits, and what their brightness means, for HEVC.
+    /// Whether pictures have 10 bits, for HEVC.
     priv deep: bool,
-    priv light: Light,
     /// What's decoded and not taken, by when it's shown.
     priv held: Vec<Held>,
     /// Pictures have to be left out until one that others don't need to be known for.
@@ -79,9 +91,9 @@ pub linear struct Decoder {
     priv broken: bool,
     /// Something was decoded already, so macOS does know this kind.
     priv worked: bool,
-    /// The H.264 decoder here, or none if macOS does it.
+    /// The H.264 decoder here, or none if someone else does it.
     priv own: Vec<angiogram.h264.Decoder>,
-    /// The MPEG-4 decoder here, which macOS never does.
+    /// The MPEG-4 decoder here, which nobody else does.
     priv mpeg4: Vec<angiogram.mpeg4.Decoder>,
     /// The VC-1 decoder here, for the same reason.
     priv vc1: Vec<angiogram.vc1.Decoder>,
@@ -89,21 +101,31 @@ pub linear struct Decoder {
     priv given: (u64, i64),
 }
 
-/// With `chip: false`, the processor does all of it. That takes more power but hides most damage, where the chip leaves out all pictures up to the next keyframe.
+/// With `chip: false`, the processor does it, wherever there's a decoder for that. It takes more power but hides most damage, where a Mac's chip leaves out all pictures up to the next keyframe.
 ///
-/// H.264 is then decoded here, without macOS. So is interlaced H.264 in any case, which the chip can't do, and all MPEG-4 and VC-1.
+/// H.264 is then decoded here. MPEG-4 and VC-1 always are, and so is interlaced H.264 on a Mac, whose chip can't do it. If there's no
+/// chip or it can't do this H.264, that's decoded here as well. Without a Mac there's no other decoder for MPEG-2 and HEVC than the
+/// chip's, so it fails for them if there's none.
 ///
 /// With `deep`, pictures come with 10 bits, also from video with 8. That's for HEVC only.
-pub fn open_decoder(codec: Codec, chip: bool = true, deep: bool = false) -> Decoder needs { Mac } fails { Error } {
+pub fn open_decoder(codec: Codec, chip: bool = true, deep: bool = false) -> Decoder needs { Chip } fails { Error } {
     if deep && codec != .Hevc { fail Error { what: "only HEVC can be decoded to 10 bits" } }
-    let queue: u64 = 0
+    let mac = Vec.new_linear<MacDecoder>()
+    let nvidia = Vec.new_linear<NvidiaDecoder>()
+    // Only one of them can fail, and never after the other was made.
+    let wrong: Option<Error> = .None
     if std.os.target() is .MacOs {
-        let made = Mac.queue(0, 16, mut queue)
-        if made != 0 { fail Error { what: "macOS didn't make a queue", code: made } }
-    } else if codec != .H264 && codec != .Mpeg4 && codec != .Vc1 { fail Error { what: "without macOS, only H.264, MPEG-4 and VC-1 can be decoded so far" } }
+        try { mac.push_linear(mac_decoder(chip, deep)?) } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } }
+    } else if codec == .Mpeg2 || codec == .Hevc || codec == .H264 && chip {
+        try { nvidia.push_linear(nvidia_decoder(codec, deep)?) } catch { Error { what, code } => { if codec != .H264 { wrong = .Some(Error { what, code }) } } }
+    }
+    if wrong is .Some(w) {
+        Vec.drain_with(move mac) { move m => MacDecoder.close(move m) }
+        Vec.drain_with(move nvidia) { move n => NvidiaDecoder.close(move n) }
+        fail w
+    }
     Decoder {
-        session: 0, format: 0, queue, headers: Headers { codec, sets: [] }, chip, dot: (1, 1), held: [],
-        deep, light: .Plain,
+        mac: move mac, nvidia: move nvidia, headers: Headers { codec, sets: [] }, chip, held: [], deep,
         waiting: true, floor: std.i64.MIN, safe: std.i64.MIN, turn: 0, skipped: 0, damaged: 0, broken: false, worked: false, own: [], mpeg4: if codec == .Mpeg4 { [angiogram.mpeg4.decoder()] } else { [] },
         vc1: if codec == .Vc1 { [angiogram.vc1.decoder()] } else { [] }, given: (0, std.i64.MIN),
     }
@@ -112,26 +134,27 @@ pub fn open_decoder(codec: Codec, chip: bool = true, deep: bool = false) -> Deco
 /// Hands over one encoded picture, with the marks between its parts ("Annex B"), as it comes in MPEG-TS and `.h264` files.
 ///
 /// `at` is when it's shown and `decode_at` when it's decoded. Push in the order of `decode_at`; without reordering both are the same.
-/// Pictures before the first keyframe are skipped. A damaged one isn't a failure: `damaged` counts those. It fails if macOS can't decode this kind at all.
-pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs { Mac } fails { Error } {
+/// Pictures before the first keyframe are skipped. A damaged one isn't a failure: `damaged` counts those. It fails if nothing here can decode this kind at all.
+pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs { Chip } fails { Error } {
     if d.held.len() >= MOST_PICTURES { fail Error { what: "take the finished pictures before more are pushed" } }
     let p = read_piece(mut d.headers, data)
     if p.changed { d.new_format()? }
     if !d.vc1.is_empty() { let k = d.vc1[0].kind_of(data); p.picture = k.picture; p.key = k.key }
     // More than a second back: the source began again.
     if decode_at + TICKS < d.safe {
+        d.flush()
         d.turn += 1
         d.safe = decode_at
         d.waiting = true
     }
     if decode_at > d.safe { d.safe = decode_at }
-    if !p.picture { if !d.mpeg4.is_empty() { d.mpeg4[0].header(data) } else if !d.vc1.is_empty() { d.vc1[0].header(data) }; return }
+    if !p.picture { if !d.mpeg4.is_empty() { d.mpeg4[0].header(data) } else if !d.vc1.is_empty() { d.vc1[0].header(data) } else if !d.nvidia.is_empty() { d.nvidia[0].header(data) }; return }
     if d.broken && p.key {
         d.end_session()
         d.start_session()?
     }
     if d.waiting {
-        if !p.key || d.session == 0 && d.own.is_empty() && d.mpeg4.is_empty() && d.vc1.is_empty() { d.skipped += 1; return }
+        if !p.key || !d.can_begin(data) { d.skipped += 1; return }
         if !d.own.is_empty() { d.own[0].reset() }
         if !d.mpeg4.is_empty() { d.mpeg4[0].reset() }
         if !d.vc1.is_empty() { d.vc1[0].reset() }
@@ -143,17 +166,61 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
     if !d.own.is_empty() { d.decode_here(p.body, at); return }
     if !d.mpeg4.is_empty() { d.decode_mpeg4(p.body, at)?; return }
     if !d.vc1.is_empty() { d.decode_vc1(p.body, at)?; return }
-    d.decode(p.body)?
-    if std.os.target() is .MacOs { d.collect(at) }
+    if !d.nvidia.is_empty() { d.decode_nvidia(data, at, decode_at)?; return }
+    if d.mac.is_empty() { d.skipped += 1; return }
+    d.mac[0].decode(p.body)?
+    d.collect(at)
+}
+
+/// Whether there's someone who can begin with the keyframe in `data`.
+priv fn Decoder.can_begin(d: Decoder, data: [u8]) -> bool {
+    if !d.own.is_empty() || !d.mpeg4.is_empty() || !d.vc1.is_empty() { return true }
+    if !d.nvidia.is_empty() { return d.nvidia[0].can_begin(d.headers, data) }
+    !d.mac.is_empty() && d.mac[0].session != 0
+}
+
+/// Has the NVIDIA chip decode `data`. If it can't do this kind of H.264, the decoder here goes on.
+priv fn Decoder.decode_nvidia(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs { Chip } fails { Error } {
+    let shown: Vec<Picture> = []
+    let failed: Option<Error> = try { d.nvidia[0].decode(d.headers, data, at, mut shown)?; .None } catch { Error { what, code } => .Some(Error { what, code }) }
+    d.keep(move shown)
+    let .Some(e) = failed else { return }
+    // Damaged headers can ask for anything. The next good ones begin anew.
+    if d.worked { d.damaged += 1; d.waiting = true; return }
+    if d.headers.codec != .H264 { fail e }
+    d.drop_nvidia()
+    if !d.new_own() { fail e }
+    d.push(data, at, decode_at)?
+}
+
+/// Keeps pictures that came in the order they're shown.
+priv fn Decoder.keep(mut d: Decoder, move shown: Vec<Picture>) {
+    d.damaged += if d.nvidia.is_empty() { 0 } else { d.nvidia[0].take_damaged() }
+    for p in move shown {
+        d.worked = true
+        let (turn, last) = d.given
+        if turn == d.turn && p.at <= last { d.damaged += 1; continue }
+        let (at, interlaced, top_first, dot_w, dot_h) = (p.at, p.interlaced, p.top_first, p.dot_w, p.dot_h)
+        d.hold(Held { turn: d.turn, at, raw: 0, made: .Some(move p), interlaced, top_first, dot_w, dot_h })
+    }
+}
+
+/// Gets what's still under way in the chip, before something else begins.
+priv fn Decoder.flush(mut d: Decoder) needs { Chip } {
+    if d.nvidia.is_empty() { return }
+    let shown: Vec<Picture> = []
+    d.nvidia[0].flush(d.headers, mut shown)
+    d.keep(move shown)
+}
+
+priv fn Decoder.drop_nvidia(mut d: Decoder) needs { Chip } {
+    let old = std.mem.replace(mut d.nvidia, Vec.new_linear<NvidiaDecoder>())
+    Vec.drain_with(move old) { move n => NvidiaDecoder.close(move n) }
 }
 
 /// Keeps the picture that macOS just decoded until it's its turn.
-priv fn Decoder.collect(mut d: Decoder, at: i64) needs { Mac } {
-    if !(std.os.target() is .MacOs) { return }
-    let raw = Mac.take_out(d.queue)
-    // One that's left behind would go out as the next one.
-    let extra = Mac.take_out(d.queue)
-    while extra != 0 { Mac.release(extra); extra = Mac.take_out(d.queue) }
+priv fn Decoder.collect(mut d: Decoder, at: i64) needs { Chip } {
+    let raw = d.mac[0].taken()
     if raw == 0 {
         d.damaged += 1
         d.broken = true
@@ -162,7 +229,7 @@ priv fn Decoder.collect(mut d: Decoder, at: i64) needs { Mac } {
     d.worked = true
     let h = d.headers
     let interlaced = if h.codec == .Mpeg2 { !h.whole && !h.progressive } else { h.fields }
-    let (dot_w, dot_h) = if h.codec == .Mpeg2 { dot_of_shape(h.shape, h.width, h.height) } else { d.dot }
+    let (dot_w, dot_h) = if h.codec == .Mpeg2 { dot_of_shape(h.shape, h.width, h.height) } else { d.mac[0].dot }
     d.hold(Held { turn: d.turn, at, raw, made: .None, interlaced, top_first: h.codec != .Mpeg2 || h.top_first, dot_w, dot_h })
 }
 
@@ -231,39 +298,11 @@ priv fn Decoder.decode_vc1(mut d: Decoder, body: [u8], at: i64) fails { Error } 
     d.hold(Held { turn: d.turn, at, raw: 0, made: .Some(move picture), interlaced: d.vc1[0].interlaced, top_first: s.top_first, dot_w, dot_h })
 }
 
-/// Has macOS decode `body`, and waits for that. If that went well, the picture is in the queue then.
-priv fn Decoder.decode(mut d: Decoder, body: [u8]) needs { Mac } fails { Error } {
-    if !(std.os.target() is .MacOs) { return }
-    let n = body.len()
-    if n == 0 { return }
-    let block: u64 = 0
-    // 1 has the memory made now.
-    let made = Mac.block(0, 0, n, 0, 0, 0, n, 1, mut block)
-    if made != 0 { fail Error { what: "macOS didn't make room for a picture", code: made } }
-    let written = Mac.block_write(body, block, 0, n)
-    let sample: u64 = 0
-    let sizes: Vec<u64> = [n]
-    let wrapped = if written == 0 { Mac.sample(0, block, d.format, 1, 0, 0, 1, sizes, mut sample) } else { written }
-    Mac.release(block)
-    if wrapped != 0 { fail Error { what: "macOS didn't take a picture", code: wrapped } }
-    let info: u32 = 0
-    // Without flags, `got_picture` was called by the time this comes back.
-    let _ = Mac.decode(d.session, sample, 0, 0, mut info)
-    Mac.release(sample)
-}
-
-/// macOS calls this with each picture. It also hands over two times, which aren't needed.
-@target(os: "macos")
-@c_fn("angiogram_got_picture")
-pub fn got_picture(queue: u64, about: u64, status: i32, info: u32, picture: u64) needs { Mac } {
-    if status != 0 || picture == 0 { return }
-    let _ = Mac.retain(picture)
-    if Mac.put_in(queue, picture) != 0 { Mac.release(picture) }
-}
-
 /// Whether the H.264 decoder here can go on with new headers. If so, it knows them after this.
 priv fn Decoder.new_own(mut d: Decoder) -> bool {
-    if d.headers.codec != .H264 || d.headers.sets.len() < 2 || d.chip && !d.headers.fields && std.os.target() is .MacOs { d.own.clear(); return false }
+    // An NVIDIA chip does it all, and a Mac's only whole pictures.
+    let other = !d.nvidia.is_empty() || !d.mac.is_empty() && d.chip && !d.headers.fields
+    if d.headers.codec != .H264 || d.headers.sets.len() < 2 || other { d.own.clear(); return false }
     let fresh = d.own.is_empty()
     if fresh { d.own.push(angiogram.h264.live_decoder()) }
     for s in d.headers.sets { d.own[0].header(s) }
@@ -273,110 +312,75 @@ priv fn Decoder.new_own(mut d: Decoder) -> bool {
 }
 
 /// Takes in new headers, and starts again if the decoder can't go on with them.
-priv fn Decoder.new_format(mut d: Decoder) needs { Mac } fails { Error } {
+priv fn Decoder.new_format(mut d: Decoder) needs { Chip } fails { Error } {
     if d.new_own() { d.end_session_only(); return }
-    if !(std.os.target() is .MacOs) {
-        if d.headers.sets.len() >= 2 && !d.worked { fail Error { what: "this kind of H.264 can't be decoded without macOS" } }
+    // An NVIDIA chip's own reader finds them.
+    if !d.nvidia.is_empty() { return }
+    if d.mac.is_empty() {
+        if d.headers.sets.len() >= 2 && !d.worked { fail Error { what: "this kind of H.264 can't be decoded here" } }
         return
     }
-    let h = d.headers
-    let next: u64 = 0
-    let made: i32 = 0
-    if h.codec == .Mpeg2 {
-        // 'mp2v'.
-        made = Mac.format(0, 1836069494, h.width.to_i32(), h.height.to_i32(), 0, mut next)
-    } else {
-        if h.sets.len() < (if h.codec == .Hevc { 3 } else { 2 }) { return }
-        // They have to stay in one place while macOS reads them.
-        let kept: Vec<u64> = []
-        let places: Vec<u64> = []
-        let sizes: Vec<u64> = []
-        for s in h.sets {
-            let data = Mac.data(0, s, s.len().to_i64())
-            kept.push(data)
-            places.push(Mac.data_place(data))
-            sizes.push(s.len())
-        }
-        made = if h.codec == .Hevc { Mac.hevc_format(0, places.len(), places, sizes, 4, 0, mut next) } else { Mac.h264_format(0, places.len(), places, sizes, 4, mut next) }
-        for data in kept { Mac.release(data) }
+    match d.mac[0].hear(d.headers) {
+        .Same => return,
+        // Go on with the old ones, and wait for good ones if there are none.
+        .Damaged => { d.damaged += 1; return },
+        .Fresh => {},
     }
-    if made != 0 || next == 0 {
-        // Damaged headers. Go on with the old ones, and wait for good ones if there are none.
-        d.damaged += 1
-        return
-    }
-    drop_it(d.format)
-    d.format = next
-    d.dot = dot_of(next)
-    if d.headers.codec == .Hevc { d.light = light_of(next) }
-    if d.session != 0 && Mac.accepts(d.session, next) != 0 { return }
     d.end_session()
     d.start_session()?
 }
 
-priv fn Decoder.start_session(mut d: Decoder) needs { Mac } fails { Error } {
-    if !(std.os.target() is .MacOs) { return }
-    let wish = picture_wish(d.deep)
-    let session: u64 = 0
-    let how: u64 = if d.chip { 0 } else { processor_wish() }
-    let made = Mac.new_decoder(0, d.format, how, wish, Caller { f: Mac.got_picture_address(), about: d.queue }, mut session)
-    drop_it(wish)
-    drop_it(how)
+priv fn Decoder.start_session(mut d: Decoder) needs { Chip } fails { Error } {
+    if d.mac.is_empty() { return }
     d.broken = false
-    if made != 0 || session == 0 {
-        // Damaged headers can ask for anything. The next good ones begin a new session.
-        if d.worked { d.damaged += 1; return }
-        fail Error { what: "macOS has no decoder for this", code: made }
-    }
-    d.session = session
+    let made = d.mac[0].start()
+    if made == 0 { return }
+    // Damaged headers can ask for anything. The next good ones begin a new session.
+    if d.worked { d.damaged += 1; return }
+    fail Error { what: "macOS has no decoder for this", code: made }
 }
 
 /// Ends the session, and has the next one begin at a keyframe.
-priv fn Decoder.end_session(mut d: Decoder) needs { Mac } {
+priv fn Decoder.end_session(mut d: Decoder) needs { Chip } {
     d.waiting = true
     d.end_session_only()
 }
 
-priv fn Decoder.end_session_only(mut d: Decoder) needs { Mac } {
-    if !(std.os.target() is .MacOs) { return }
-    if d.session == 0 { return }
-    let _ = Mac.wait(d.session)
-    Mac.end_decoder(d.session)
-    Mac.release(d.session)
-    d.session = 0
-}
+priv fn Decoder.end_session_only(mut d: Decoder) needs { Chip } { if !d.mac.is_empty() { d.mac[0].end() } }
 
 /// The next picture in the order they're shown, or `None` if it isn't known yet. Take them all after each `push`.
-pub fn Decoder.take(mut d: Decoder) -> Option<Picture> needs { Mac } fails { Error } {
+pub fn Decoder.take(mut d: Decoder) -> Option<Picture> needs { Chip } fails { Error } {
     if d.held.len() == 0 || (d.held[0].turn == d.turn && d.held[0].at > d.safe) { return .None }
     let first = d.held.remove(0) ?? return .None
     d.given = (first.turn, first.at)
     if first.made is .Some(_) { return std.mem.take(mut first.made) }
-    let read = try copy_out(first, d.deep, d.light)
+    let read = try copy_out(first, d.deep, if d.mac.is_empty() { .Plain } else { d.mac[0].light })
     drop_it(first.raw)
     .Some(read?)
 }
 
-/// Like `take`, but gives the picture where macOS has it, without copying. It fails for pictures that were made here and not by macOS, and those are still there to `take`.
-pub fn Decoder.take_raw(mut d: Decoder) -> Option<RawPicture> needs { Mac } fails { Error } {
-    if !(std.os.target() is .MacOs) { fail Error { what: "this needs macOS" } }
+/// Like `take`, but gives the picture where its maker has it, without copying. It fails for pictures that are only here as a copy, such as those from the decoders here, and those are still there to `take`.
+pub fn Decoder.take_raw(mut d: Decoder) -> Option<RawPicture> needs { Chip } fails { Error } {
     if d.held.len() == 0 || (d.held[0].turn == d.turn && d.held[0].at > d.safe) { return .None }
-    if d.held[0].raw == 0 { fail Error { what: "macOS didn't decode this picture, so it has to be copied" } }
+    if d.held[0].raw == 0 || !(std.os.target() is .MacOs) { fail Error { what: "this picture is only here as a copy" } }
     let first = d.held.remove(0) ?? return .None
     d.given = (first.turn, first.at)
-    .Some(RawPicture { buffer: first.raw, width: Mac.width(first.raw), height: Mac.height(first.raw), at: first.at, deep: d.deep, light: d.light })
+    let light: Light = if d.mac.is_empty() { .Plain } else { d.mac[0].light }
+    .Some(RawPicture { place: .PixelBuffer(first.raw), width: Mac.width(first.raw), height: Mac.height(first.raw), at: first.at, deep: d.deep, light })
 }
 
 /// No more will be pushed, or what comes next has other times. All that's left can be taken after it, and the next `push` has to be a keyframe.
-pub fn Decoder.finish(mut d: Decoder) {
+pub fn Decoder.finish(mut d: Decoder) needs { Chip } {
+    d.flush()
     d.safe = std.i64.MAX
     d.waiting = true
 }
 
 /// Goes on after `finish`. What wasn't taken is gone.
-pub fn Decoder.restart(mut d: Decoder) needs { Mac } {
+pub fn Decoder.restart(mut d: Decoder) needs { Chip } {
     for h in d.held { drop_it(h.raw) }
     d.held.clear()
+    if !d.nvidia.is_empty() { d.nvidia[0].close_reader() }
     d.safe = std.i64.MIN
     d.given = (0, std.i64.MIN)
     d.waiting = true
@@ -388,49 +392,17 @@ pub fn Decoder.skipped(d: Decoder) -> u64 { d.skipped }
 pub fn Decoder.damaged(d: Decoder) -> u64 { d.damaged }
 
 /// Whether the video chip does the work. It's only known after the first picture.
-pub fn Decoder.uses_chip(d: Decoder) -> bool needs { Mac } {
-    if !(std.os.target() is .MacOs) { return false }
-    if d.session == 0 { return false }
-    let key = mac_text(c"UsingHardwareAcceleratedVideoDecoder")
-    let answer: u64 = 0
-    let asked = Mac.get_property(d.session, key, 0, mut answer)
-    Mac.release(key)
-    let chip = asked == 0 && answer != 0 && Mac.truth(answer) != 0
-    drop_it(answer)
-    chip
+pub fn Decoder.uses_chip(d: Decoder) -> bool needs { Chip } {
+    if !d.own.is_empty() || !d.mpeg4.is_empty() || !d.vc1.is_empty() { return false }
+    if !d.nvidia.is_empty() { return d.worked }
+    !d.mac.is_empty() && d.mac[0].uses_chip()
 }
 
 /// Stops the decoder. What wasn't taken is gone.
-pub fn Decoder.close(move d: Decoder) needs { Mac } {
+pub fn Decoder.close(move d: Decoder) needs { Chip } {
     d.end_session()
-    let Decoder { format, queue, held, .. } = move d
+    let Decoder { mac, nvidia, held, .. } = move d
     for h in held { drop_it(h.raw) }
-    drop_it(format)
-    drop_it(queue)
-}
-
-/// Copies a picture from macOS's memory, which has gaps after each row.
-priv fn copy_out(h: Held, deep: bool, light: Light) -> Picture needs { Mac } fails { Error } {
-    if !(std.os.target() is .MacOs) { fail Error { what: "this needs macOS" } }
-    let width = Mac.width(h.raw)
-    let height = Mac.height(h.raw)
-    // 1 is for reading only.
-    let locked = Mac.lock(h.raw, 1)
-    if locked != 0 { fail Error { what: "macOS didn't open a picture", code: locked } }
-    // Both colour parts of a dot take as much as two dots of brightness, so an odd width goes up.
-    let wide = (width + 1) / 2 * 2
-    let low = (height + 1) / 2
-    let size: u64 = if deep { 2 } else { 1 }
-    let bright = width * height * size
-    let pixels = std.bytes.Bytes.zeroed(bright + wide * low * size)
-    rows_out(Mac.plane(h.raw, 0), Mac.row(h.raw, 0), mut pixels.slice_mut(0, bright), width * size)
-    rows_out(Mac.plane(h.raw, 1), Mac.row(h.raw, 1), mut pixels.slice_mut(bright, bright + wide * low * size), wide * size)
-    let _ = Mac.unlock(h.raw, 1)
-    Picture { pixels: move pixels, width, height, at: h.at, interlaced: h.interlaced, top_first: h.top_first, dot_w: h.dot_w, dot_h: h.dot_h, deep, light }
-}
-
-priv fn rows_out(from: u64, far: u64, mut to: [u8], w: u64) needs { Mac } {
-    if !(std.os.target() is .MacOs) { return }
-    if far == w { let n = to.len(); let _ = Mac.get(mut to, from, n); return }
-    for y in 0..to.len() / w { let _ = Mac.get(mut to[y * w..(y + 1) * w], from + y * far, w) }
+    Vec.drain_with(move mac) { move m => MacDecoder.close(move m) }
+    Vec.drain_with(move nvidia) { move n => NvidiaDecoder.close(move n) }
 }

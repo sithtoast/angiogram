@@ -1,0 +1,289 @@
+/// NVIDIA's driver, for `nvidia_decoder.blood` and `nvidia_encoder.blood`: its calls, how to find them, and its chip.
+///
+/// Nothing is linked with it. Its libraries are loaded while the program runs, so a program starts just as well on a computer
+/// without them. The numbers here for where things lie are those of NVIDIA's own definitions, version 11.1 of its Video Codec
+/// SDK. Drivers from 471 on know that version, and newer ones keep to it.
+namespace angiogram
+
+/// What NVIDIA's reader of video data should do: `CUVIDPARSERPARAMS`.
+@repr(C) @derive(Copy)
+priv struct ReaderWish {
+    kind: u32, count: u32, clock: u32, most_damage: u32, delay: u32, none: [u32; 5], about: u64,
+    header: std.ffi.CFn<Callback>, coded: std.ffi.CFn<Callback>, shown: std.ffi.CFn<Callback>, rest: [u64; 8],
+}
+
+/// The calls to NVIDIA's driver, and to Linux for memory and libraries. Programs `provide` `Chip`, which has this in it.
+///
+/// Everything that's called `at`, `about` or `list` is an address. Of the driver's calls, those that answer a number give 0 if it went well.
+pub shareable extern service Nvidia {
+    /// `how` is 2, to look for all that it needs right away.
+    @target(os: "linux")
+    priv fn open_library(name: std.ffi.CStr, how: i32) -> u64 = "dlopen"
+    /// `name` is an address.
+    @target(os: "linux")
+    priv fn find_in(library: u64, name: u64) -> u64 = "dlsym"
+    @target(os: "linux")
+    priv fn room(count: u64, size: u64) -> u64 = "calloc"
+    @target(os: "linux")
+    priv fn give_back(at: u64) = "free"
+    @target(os: "linux")
+    priv fn write(to: u64, @ptr bytes: [u8], n: u64) -> u64 = "memcpy"
+    @target(os: "linux")
+    priv fn read(@ptr mut out: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    @target(os: "linux")
+    priv fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy"
+    // The tables in lib/jumps.c.
+    @target(os: "linux")
+    priv fn table() -> u64 = "angiogram_nvidia_table"
+    @target(os: "linux")
+    priv fn encoder_table() -> u64 = "angiogram_nvidia_encoder_table"
+
+    // The chip and its memory.
+    @target(os: "linux")
+    priv fn begin(flags: u32) -> i32 = "angiogram_cuInit"
+    @target(os: "linux")
+    priv fn device(mut d: i32, number: i32) -> i32 = "angiogram_cuDeviceGet"
+    @target(os: "linux")
+    priv fn device_name(@ptr mut out: [u8], n: i32, d: i32) -> i32 = "angiogram_cuDeviceGetName"
+    /// All in one program share this, and it's counted how often it's wanted.
+    @target(os: "linux")
+    priv fn keep_context(mut context: u64, d: i32) -> i32 = "angiogram_cuDevicePrimaryCtxRetain"
+    @target(os: "linux")
+    priv fn drop_context(d: i32) -> i32 = "angiogram_cuDevicePrimaryCtxRelease"
+    @target(os: "linux")
+    priv fn enter(context: u64) -> i32 = "angiogram_cuCtxPushCurrent_v2"
+    @target(os: "linux")
+    priv fn leave(mut context: u64) -> i32 = "angiogram_cuCtxPopCurrent_v2"
+    /// Memory that the chip can write to by itself.
+    @target(os: "linux")
+    priv fn shared_room(mut at: u64, n: u64) -> i32 = "angiogram_cuMemAllocHost_v2"
+    @target(os: "linux")
+    priv fn give_back_shared(at: u64) -> i32 = "angiogram_cuMemFreeHost"
+    @target(os: "linux")
+    priv fn copy_rows(about: u64) -> i32 = "angiogram_cuMemcpy2D_v2"
+
+    // Decoding.
+    @target(os: "linux")
+    priv fn new_reader(mut reader: u64, about: ReaderWish) -> i32 = "angiogram_cuvidCreateVideoParser"
+    @target(os: "linux")
+    priv fn read_data(reader: u64, about: u64) -> i32 = "angiogram_cuvidParseVideoData"
+    @target(os: "linux")
+    priv fn end_reader(reader: u64) -> i32 = "angiogram_cuvidDestroyVideoParser"
+    @target(os: "linux")
+    priv fn can_decode(about: u64) -> i32 = "angiogram_cuvidGetDecoderCaps"
+    @target(os: "linux")
+    priv fn new_decoder(mut decoder: u64, about: u64) -> i32 = "angiogram_cuvidCreateDecoder"
+    @target(os: "linux")
+    priv fn end_decoder(decoder: u64) -> i32 = "angiogram_cuvidDestroyDecoder"
+    @target(os: "linux")
+    priv fn decode(decoder: u64, about: u64) -> i32 = "angiogram_cuvidDecodePicture"
+    @target(os: "linux")
+    priv fn went(decoder: u64, number: i32, about: u64) -> i32 = "angiogram_cuvidGetDecodeStatus"
+    /// Waits for the picture, and says where it is in the chip's memory, and how far its rows are apart.
+    @target(os: "linux")
+    priv fn show(decoder: u64, number: i32, mut at: u64, mut row: u32, about: u64) -> i32 = "angiogram_cuvidMapVideoFrame64"
+    @target(os: "linux")
+    priv fn shown(decoder: u64, at: u64) -> i32 = "angiogram_cuvidUnmapVideoFrame64"
+    @target(os: "linux") @c_symbol("angiogram_nvidia_header")
+    priv fn header_address() -> std.ffi.CFn<Callback>
+    @target(os: "linux") @c_symbol("angiogram_nvidia_coded")
+    priv fn coded_address() -> std.ffi.CFn<Callback>
+    @target(os: "linux") @c_symbol("angiogram_nvidia_shown")
+    priv fn shown_address() -> std.ffi.CFn<Callback>
+
+    // Encoding.
+    @target(os: "linux")
+    priv fn newest(mut version: u32) -> i32 = "angiogram_NvEncodeAPIGetMaxSupportedVersion"
+    @target(os: "linux")
+    priv fn encoder_list(list: u64) -> i32 = "angiogram_NvEncodeAPICreateInstance"
+    @target(os: "linux")
+    priv fn new_encoder(about: u64, mut encoder: u64) -> i32 = "angiogram_nvEncOpenEncodeSessionEx"
+    @target(os: "linux")
+    priv fn kind_count(encoder: u64, mut count: u32) -> i32 = "angiogram_nvEncGetEncodeGUIDCount"
+    @target(os: "linux")
+    priv fn kinds(encoder: u64, @ptr mut all: [u8], room: u32, mut count: u32) -> i32 = "angiogram_nvEncGetEncodeGUIDs"
+    // A kind of video and a preset are numbers of 16 bytes, which are handed over like two of 8.
+    @target(os: "linux")
+    priv fn can_encode(encoder: u64, kind: u64, kind_2: u64, about: u64, mut answer: i32) -> i32 = "angiogram_nvEncGetEncodeCaps"
+    @target(os: "linux")
+    priv fn preset(encoder: u64, kind: u64, kind_2: u64, preset: u64, preset_2: u64, tuning: u32, about: u64) -> i32 = "angiogram_nvEncGetEncodePresetConfigEx"
+    @target(os: "linux")
+    priv fn set_up(encoder: u64, about: u64) -> i32 = "angiogram_nvEncInitializeEncoder"
+    @target(os: "linux")
+    priv fn new_input(encoder: u64, about: u64) -> i32 = "angiogram_nvEncCreateInputBuffer"
+    @target(os: "linux")
+    priv fn end_input(encoder: u64, input: u64) -> i32 = "angiogram_nvEncDestroyInputBuffer"
+    @target(os: "linux")
+    priv fn new_output(encoder: u64, about: u64) -> i32 = "angiogram_nvEncCreateBitstreamBuffer"
+    @target(os: "linux")
+    priv fn end_output(encoder: u64, output: u64) -> i32 = "angiogram_nvEncDestroyBitstreamBuffer"
+    @target(os: "linux")
+    priv fn open_input(encoder: u64, about: u64) -> i32 = "angiogram_nvEncLockInputBuffer"
+    @target(os: "linux")
+    priv fn close_input(encoder: u64, input: u64) -> i32 = "angiogram_nvEncUnlockInputBuffer"
+    @target(os: "linux")
+    priv fn encode(encoder: u64, about: u64) -> i32 = "angiogram_nvEncEncodePicture"
+    /// Waits for the picture.
+    @target(os: "linux")
+    priv fn open_output(encoder: u64, about: u64) -> i32 = "angiogram_nvEncLockBitstream"
+    @target(os: "linux")
+    priv fn close_output(encoder: u64, output: u64) -> i32 = "angiogram_nvEncUnlockBitstream"
+    @target(os: "linux")
+    priv fn end_encoder(encoder: u64) -> i32 = "angiogram_nvEncDestroyEncoder"
+    /// The address of what the driver says about the last mistake, or 0.
+    @target(os: "linux")
+    priv fn mistake(encoder: u64) -> u64 = "angiogram_nvEncGetLastErrorString"
+}
+
+// Numbers in memory that the driver reads and writes.
+priv fn put_u32(at: u64, v: u32) needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return }
+    let _ = Nvidia.write(at, [(v & 255).to_u8(), ((v >> 8) & 255).to_u8(), ((v >> 16) & 255).to_u8(), (v >> 24).to_u8()], 4)
+}
+priv fn put_u64(at: u64, v: u64) needs { Nvidia } {
+    put_u32(at, (v & 4294967295).to_u32())
+    put_u32(at + 4, (v >> 32).to_u32())
+}
+priv fn put_i32(at: u64, v: i32) needs { Nvidia } { put_u32(at, (v.to_i64() & 4294967295).to_u32()) }
+priv fn put_i64(at: u64, v: i64) needs { Nvidia } {
+    put_u32(at, (v & 4294967295).to_u32())
+    put_u32(at + 4, ((v >> 32) & 4294967295).to_u32())
+}
+priv fn get_u32(at: u64) -> u32 needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return 0 }
+    let raw: [u8; 4] = [0; 4]
+    let _ = Nvidia.read(mut raw, at, 4)
+    raw[0].to_u32() | raw[1].to_u32() << 8 | raw[2].to_u32() << 16 | raw[3].to_u32() << 24
+}
+priv fn get_u64(at: u64) -> u64 needs { Nvidia } { get_u32(at).to_u64() | get_u32(at + 4).to_u64() << 32 }
+priv fn get_i32(at: u64) -> i32 needs { Nvidia } { let v = get_u32(at).to_i64(); (if v >= 2147483648 { v - 4294967296 } else { v }).to_i32() }
+priv fn get_i64(at: u64) -> i64 needs { Nvidia } { get_i32(at + 4).to_i64() << 32 | get_u32(at).to_i64() }
+
+/// The text at `at`, up to the 0 that ends it.
+priv fn text_at(at: u64) -> str needs { Nvidia } {
+    if !(std.os.target() is .Linux) || at == 0 { return "" }
+    let all: Vec<u8> = []
+    while all.len() < 200 {
+        let one: [u8; 1] = [0]
+        let _ = Nvidia.read(mut one, at + all.len(), 1)
+        if one[0] == 0 { break }
+        all.push(if one[0] >= 32 && one[0] < 127 { one[0] } else { 32 })
+    }
+    std.bytes.to_str(all) ?? ""
+}
+
+/// Loads the driver's libraries and finds what's needed in them. It fails if the driver isn't there or too old.
+///
+/// It does the same each time, and only once if it went well.
+priv fn nvidia_find() needs { Nvidia } fails { Error } {
+    if !(std.os.target() is .Linux) { fail Error { what: "there's no video chip here that can be used" } }
+    let table = Nvidia.table()
+    let list = Nvidia.encoder_table()
+    // The last one to be found says that all are.
+    let last = list
+    while get_u64(last + 16) != 0 { last += 16 }
+    if found_at(last) { return }
+    let libraries: Vec<u64> = []
+    for name in [c"libcuda.so.1", c"libnvcuvid.so.1", c"libnvidia-encode.so.1"] {
+        let l = Nvidia.open_library(name, 2)
+        if l == 0 { fail Error { what: "NVIDIA's driver isn't there: ${name.to_str() ?? "a library"} is missing" } }
+        libraries.push(l)
+    }
+    let row = table
+    while get_u64(row) != 0 {
+        let name = get_u64(row)
+        let place: u64 = 0
+        for l in libraries { if place == 0 { place = Nvidia.find_in(l, name) } }
+        if place == 0 { fail Error { what: "NVIDIA's driver is too old: it has no ${text_at(name)}" } }
+        put_u64(row + 8, place)
+        row += 16
+    }
+    let version: u32 = 0
+    let asked = Nvidia.newest(mut version)
+    // 11.1, as NVIDIA counts it here.
+    if asked != 0 || version < 177 { fail Error { what: "NVIDIA's driver is too old for this. It has to be 471 or newer", code: asked } }
+    let calls = Nvidia.room(1, 2552)
+    if calls == 0 { fail Error { what: "there's no memory left" } }
+    put_u32(calls, LIST_VERSION)
+    let made = Nvidia.encoder_list(calls)
+    row = list
+    let missing = false
+    while made == 0 && !missing && get_u64(row) != 0 {
+        let place = get_u64(calls + get_u64(row))
+        if place == 0 { missing = true } else { put_u64(row + 8, place) }
+        row += 16
+    }
+    Nvidia.give_back(calls)
+    if made != 0 || missing { fail Error { what: "NVIDIA's driver has no encoder that can be used", code: made } }
+}
+
+/// Whether the function of this row was found. Until then it's the one that all begin with.
+priv fn found_at(row: u64) -> bool needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return false }
+    // Not the same as the row before it, which is found first.
+    get_u64(row + 8) != get_u64(row - 8)
+}
+
+// Each thing that's handed over says which version of it that is.
+priv const LIST_VERSION: u32 = 1895956491
+priv const NVIDIA_VERSION: u32 = 16777227
+/// The first version of a thing, as most still are.
+priv const FIRST_VERSION: u32 = 1895890955
+
+/// A chip that's in use. Give it back with `close`.
+@derive(Copy)
+struct NvidiaLink { context: u64, device: i32 }
+
+/// The first NVIDIA chip there is.
+priv fn nvidia_link() -> NvidiaLink needs { Nvidia } fails { Error } {
+    nvidia_find()?
+    if !(std.os.target() is .Linux) { fail Error { what: "this needs Linux" } }
+    let begun = Nvidia.begin(0)
+    if begun != 0 { fail Error { what: "NVIDIA's driver doesn't start: ${nvidia_says(begun)}", code: begun } }
+    let device: i32 = 0
+    let got = Nvidia.device(mut device, 0)
+    if got != 0 { fail Error { what: "there's no NVIDIA chip: ${nvidia_says(got)}", code: got } }
+    let context: u64 = 0
+    let kept = Nvidia.keep_context(mut context, device)
+    if kept != 0 { fail Error { what: "the NVIDIA chip can't be used: ${nvidia_says(kept)}", code: kept } }
+    NvidiaLink { context, device }
+}
+
+fn NvidiaLink.close(l: NvidiaLink) needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return }
+    let _ = Nvidia.drop_context(l.device)
+}
+
+/// Has this thread work with the chip, until `leave`.
+fn NvidiaLink.enter(l: NvidiaLink) needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return }
+    let _ = Nvidia.enter(l.context)
+}
+fn NvidiaLink.leave(l: NvidiaLink) needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return }
+    let was: u64 = 0
+    let _ = Nvidia.leave(mut was)
+}
+
+/// The chip's name.
+fn NvidiaLink.name(l: NvidiaLink) -> str needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return "" }
+    let raw: [u8; 100] = [0; 100]
+    if Nvidia.device_name(mut raw, 100, l.device) != 0 { return "" }
+    let n: u64 = 0
+    while n < 100 && raw[n] != 0 { n += 1 }
+    std.bytes.to_str(raw[..n]) ?? ""
+}
+
+/// What a number of the driver's means, for those that can be helped.
+priv fn nvidia_says(code: i32) -> str {
+    match code {
+        2 => "it has no memory left",
+        100 => "none is there, or this program may not see it",
+        801 => "it can't do that",
+        802 => "it isn't ready yet",
+        803 => "its parts have different versions. The computer may have to be restarted",
+        999 => "it doesn't say why. This program may have no right to use it",
+        _ => "number $code",
+    }
+}

@@ -1,7 +1,8 @@
-/// `angiogram`: decodes, deinterlaces and encodes video, in Blood alone. There is no C here: what it doesn't do itself goes straight to macOS.
+/// `angiogram`: decodes, deinterlaces and encodes video, in Blood alone. What it doesn't do itself goes straight to the video chip:
+/// through macOS, or through NVIDIA's driver on Linux. There is no C here. `lib/jumps.c` is assembler in spite of its name; it says why.
 Package {
     name: "angiogram"
-    version: "0.3.1"
+    version: "0.4.0"
     caps: []
     ffi: Ffi {
         symbols: [
@@ -20,8 +21,10 @@ Package {
             "VTCompressionSessionPrepareToEncodeFrames", "VTDecompressionSessionCanAcceptFormatDescription",
             "VTDecompressionSessionCreate", "VTDecompressionSessionDecodeFrame", "VTDecompressionSessionInvalidate",
             "VTDecompressionSessionWaitForAsynchronousFrames", "VTSessionCopyProperty", "VTSessionSetProperty", "dlsym", "memcpy",
-            "angiogram_got_frame", "angiogram_got_picture",
+            "calloc", "dlopen", "free",
+            "angiogram_*",
         ]
         macos: Link { frameworks: ["VideoToolbox", "CoreVideo", "CoreMedia", "CoreFoundation"] }
+        linux: Link { c_sources: ["lib/jumps.c"], libs: ["dl"] }
     }
 }

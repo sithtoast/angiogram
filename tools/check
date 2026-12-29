@@ -11,7 +11,7 @@ try() {
     what=$1; shift; log=$(mktemp "$work/log.XXXXXX")
     if "$@" >"$log" 2>&1; then echo "ok      $what"; else echo "FAILED  $what"; tail -n 40 "$log" | sed 's/^/        /'; touch "$work/failed"; fi
 }
-mkdir -p "$work/angiogram" "$work/user/src" && cp -R package.blood workspace.blood src examples "$work/angiogram/" && cd "$work/angiogram" && git init -q && git add -A &&
+mkdir -p "$work/angiogram" "$work/user/src" && cp -R package.blood workspace.blood src lib examples "$work/angiogram/" && cd "$work/angiogram" && git init -q && git add -A &&
     git -c user.name=check -c user.email=check@localhost -c commit.gpgsign=false commit -qm check && commit=$(git rev-parse HEAD) || { echo "check: can't make a copy" >&2; exit 1; }
 
 try "the tests pass" blood test
@@ -116,13 +116,13 @@ Package {
     name: "user"
     entry: "user.main"
     caps: [.Stdio]
-    deps: [Dep { name: "angiogram", source: .Git { url: "file://$work/angiogram", rev: "$commit" }, allow_ffi: true, allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame"] }]
+    deps: [Dep { name: "angiogram", source: .Git { url: "file://$work/angiogram", rev: "$commit" }, allow_ffi: true, allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"] }]
 }
 END
 cat >"$work/user/src/user.blood" <<'END'
 namespace user
 /// Encodes ten grey pictures, and decodes them again.
-fn count(chip: bool) -> u64 needs { angiogram.Mac } fails { angiogram.Error } {
+fn count(chip: bool) -> u64 needs { angiogram.Chip } fails { angiogram.Error } {
     let e = angiogram.open_encoder(angiogram.Options { width: 320, height: 240 })?
     defer e.close()
     let d = angiogram.open_decoder(.H264, chip)?
@@ -137,7 +137,7 @@ fn count(chip: bool) -> u64 needs { angiogram.Mac } fails { angiogram.Error } {
     got
 }
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { angiogram.Mac } {
+    provide { angiogram.Chip } {
         try { if count(true)? == 10 && count(false)? == 10 { 0 } else { 1 } } catch { angiogram.Error { what, .. } => { std.sys.Stdio.eprintln(what); 1 } }
     }
 }

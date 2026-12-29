@@ -42,11 +42,11 @@ deps: [Dep {
     name: "angiogram"
     source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.3.1" }
     allow_ffi: true
-    allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame"]
+    allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"]
 }]
 ```
 
-Then put `angiogram.Mac` in the `provide` of your `main`.
+Then put `angiogram.Chip` in the `provide` of your `main`.
 
 ### Decoding
 

@@ -9,7 +9,7 @@ priv fn slope(w: u64, h: u64, n: u64) -> Vec<u8> {
     out
 }
 
-priv fn encode_all(options: Options, count: u64) -> Vec<Packet> needs { Mac } fails { Error } {
+priv fn encode_all(options: Options, count: u64) -> Vec<Packet> needs { Chip } fails { Error } {
     let e = open_encoder(options)?
     defer e.close()
     let out: Vec<Packet> = []
@@ -26,7 +26,7 @@ priv fn encode_all(options: Options, count: u64) -> Vec<Packet> needs { Mac } fa
 priv fn starts_with(d: [u8], what: [u8]) -> bool { d.len() >= what.len() && std.bytes.cmp(d[..what.len()], what) == .Equal }
 
 test "every picture comes out, in order, and the first is a keyframe" {
-    provide { Mac } {
+    provide { Chip } {
         let all = encode_all(Options { width: 320, height: 240 }, 45)?
         assert all.len() == 45
         for i in 0..45 {
@@ -43,7 +43,7 @@ test "every picture comes out, in order, and the first is a keyframe" {
 }
 
 test "HEVC too" {
-    provide { Mac } {
+    provide { Chip } {
         let all = encode_all(Options { width: 640, height: 360, codec: .Hevc }, 10)?
         assert all.len() == 10
         assert all[0].key
@@ -52,7 +52,7 @@ test "HEVC too" {
 }
 
 /// Pictures that are reordered still have to be decoded in turn, and before they're shown.
-priv fn check_order(codec: Codec) needs { Mac } fails { Error } {
+priv fn check_order(codec: Codec) needs { Chip } fails { Error } {
     let all = encode_all(Options { width: 640, height: 360, reorder: true, codec }, 40)?
     assert all.len() == 40
     let moved = false
@@ -67,14 +67,14 @@ priv fn check_order(codec: Codec) needs { Mac } fails { Error } {
 }
 
 test "reordered pictures are decoded in turn, before they're shown" {
-    provide { Mac } {
+    provide { Chip } {
         check_order(.H264)?
         check_order(.Hevc)?
     }
 }
 
 test "a keyframe when it's asked for" {
-    provide { Mac } {
+    provide { Chip } {
         let e = open_encoder(Options { width: 320, height: 240, key_seconds: 60 })?
         defer e.close()
         for n in 0..10 {
@@ -94,12 +94,12 @@ test "both layouts give the same" {
     assert mixed == [1, 7, 2, 8, 3, 9]
 }
 
-priv fn refuses(options: Options) -> bool needs { Mac } {
+priv fn refuses(options: Options) -> bool needs { Chip } {
     try { open_encoder(options)?.close(); false } catch { Error { .. } => true }
 }
 
 test "what can't be done is refused" {
-    provide { Mac } {
+    provide { Chip } {
         assert refuses(Options { width: 321, height: 240 })
         assert refuses(Options { width: 0, height: 240 })
         assert refuses(Options { width: 320, height: 240, bitrate: 0 })
@@ -114,7 +114,7 @@ test "what can't be done is refused" {
 }
 
 test "nothing is taken where nothing was pushed, and it closes with pictures inside" {
-    provide { Mac } {
+    provide { Chip } {
         let e = open_encoder(Options { width: 320, height: 240 })?
         defer e.close()
         assert e.take()? is .None

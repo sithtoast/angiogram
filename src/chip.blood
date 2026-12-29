@@ -1,0 +1,43 @@
+/// What the video chip here can do, whoever made it.
+namespace angiogram
+
+/// A video chip.
+pub struct ChipInfo {
+    /// What its maker calls it, or what there is to say about it.
+    pub name: str,
+    /// What it can decode. `open_decoder` may be able to do more, since there are decoders here that don't need it.
+    pub decodes: Vec<Codec>,
+    /// What it can encode.
+    pub encodes: Vec<Codec>,
+}
+
+/// Looks for the video chip, and asks it. It fails if there's none that can be used, and says why. It takes a moment, so ask once.
+pub fn find_chip() -> ChipInfo needs { Chip } fails { Error } {
+    if std.os.target() is .MacOs {
+        let encodes: Vec<Codec> = []
+        for codec in [Codec.H264, Codec.Hevc] {
+            try { let e = mac_encoder(Options { width: 640, height: 360, codec })?; e.close(); encodes.push(codec) } catch { Error { .. } => () }
+        }
+        return ChipInfo { name: "the Mac's video chip", decodes: [.Mpeg2, .H264, .Hevc], encodes }
+    }
+    let link = nvidia_link()?
+    let decodes: Vec<Codec> = []
+    for codec in [Codec.Mpeg2, Codec.H264, Codec.Hevc] { if nvidia_can_decode(link, codec, 0) { decodes.push(codec) } }
+    let encodes: Vec<Codec> = []
+    try {
+        let session = nvidia_session(link)?
+        link.enter()
+        if nvidia_has(session, NVIDIA_H264) { encodes.push(.H264) }
+        if nvidia_has(session, NVIDIA_HEVC) { encodes.push(.Hevc) }
+        nvidia_end(session)
+        link.leave()
+    } catch { Error { .. } => () }
+    let name = link.name()
+    link.close()
+    ChipInfo { name, decodes, encodes }
+}
+
+priv fn nvidia_end(session: u64) needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return }
+    let _ = Nvidia.end_encoder(session)
+}

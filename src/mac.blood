@@ -1,4 +1,4 @@
-/// The calls to macOS. Everything else in the package goes through these.
+/// The calls to macOS. `mac_decoder.blood` and `mac_encoder.blood` go through these, and nothing else does.
 namespace angiogram
 
 /// Core Media's `CMTime`: `value / scale` seconds. The lowest bit of `flags` says that it means something.
@@ -13,7 +13,7 @@ priv struct Callback { tag: u8 }
 @repr(C) @derive(Copy)
 priv struct Caller { f: std.ffi.CFn<Callback>, about: u64 }
 
-/// macOS itself. A program that uses `angiogram` puts this in its `provide`.
+/// macOS itself. Programs `provide` `Chip`, which has this in it.
 pub shareable extern service Mac {
     @target(os: "macos")
     priv fn new_decoder(alloc: u64, format: u64, wish: u64, pictures: u64, caller: Caller, mut out: u64) -> i32 = "VTDecompressionSessionCreate"
@@ -89,7 +89,7 @@ pub shareable extern service Mac {
     priv fn find(from: i64, name: std.ffi.CStr) -> u64 = "dlsym"
     @target(os: "macos")
     priv fn get(@ptr mut out: [u8], from: u64, n: u64) -> u64 = "memcpy"
-    /// `got_picture`, in `decoder.blood`.
+    /// `got_picture`, in `mac_decoder.blood`.
     @target(os: "macos") @c_symbol("angiogram_got_picture")
     priv fn got_picture_address() -> std.ffi.CFn<Callback>
     @target(os: "macos")
@@ -126,7 +126,7 @@ pub shareable extern service Mac {
     priv fn hevc_header(format: u64, i: u64, mut p: u64, mut n: u64, mut count: u64, mut prefix: i32) -> i32 = "CMVideoFormatDescriptionGetHEVCParameterSetAtIndex"
     @target(os: "macos")
     priv fn put(to: u64, @ptr bytes: [u8], n: u64) -> u64 = "memcpy"
-    /// `got_frame`, in `encoder.blood`.
+    /// `got_frame`, in `mac_encoder.blood`.
     @target(os: "macos") @c_symbol("angiogram_got_frame")
     priv fn got_frame_address() -> std.ffi.CFn<Callback>
 }

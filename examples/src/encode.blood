@@ -44,14 +44,14 @@ fn next_line(mut b: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fail
     .Some(line)
 }
 
-fn write_ready(mut e: angiogram.Encoder, out: std.os.Fd, mut bytes: u64) needs { angiogram.Mac, std.sys.Fs } fails { angiogram.Error, std.sys.IoError } {
+fn write_ready(mut e: angiogram.Encoder, out: std.os.Fd, mut bytes: u64) needs { angiogram.Chip, std.sys.Fs } fails { angiogram.Error, std.sys.IoError } {
     while e.take()? is .Some(p) {
         std.sys.Fs.write_all(out, p.data)?
         bytes += p.data.len()
     }
 }
 
-fn convert(path: str, bitrate: u64, codec: angiogram.Codec) needs { angiogram.Mac, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
+fn convert(path: str, bitrate: u64, codec: angiogram.Codec) needs { angiogram.Chip, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { angiogram.Error, std.sys.IoError, Bad } {
     let b = std.bytes.Bytes.new()
     let .Some(first) = next_line(mut b)? else { fail Bad { what: "there's no input" } }
     let h = read_header(first)?
@@ -81,7 +81,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
     if args.len() == 0 { std.sys.Stdio.eprintln("usage: encode OUT [BITS_PER_SECOND] [h264|hevc]"); return 2 }
     let bitrate: u64 = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 6000000 }
     let codec: angiogram.Codec = if args.len() > 2 && args[2] == "hevc" { .Hevc } else { .H264 }
-    provide { angiogram.Mac } {
+    provide { angiogram.Chip } {
         try { convert(args[0], bitrate, codec)?; 0 } catch {
             angiogram.Error { what, code } => { std.sys.Stdio.eprintln("encode: $what ($code)"); 1 },
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("encode: can't read or write $path"); 1 },

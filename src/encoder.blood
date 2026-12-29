@@ -1,4 +1,8 @@
-/// Turns pictures into H.264 or HEVC with the video chip of a Mac.
+/// Turns pictures into H.264 or HEVC with a video chip.
+///
+/// This part doesn't know any chip. It looks after the order, the times and the layout. The encoding itself is done by a Mac
+/// (`mac_encoder.blood`) or by an NVIDIA chip (`nvidia_encoder.blood`). Another one needs a file of its own, and a line in
+/// `open_encoder` and in the functions below that hand on to it.
 namespace angiogram
 
 /// How the bytes of a picture lie, without gaps: first all brightness, then colour at half the width and height.
@@ -52,11 +56,8 @@ pub struct Packet {
 
 /// An encoder at work. Release it with `close`.
 pub linear struct Encoder {
-    priv session: u64,
-    /// Finished pictures. macOS puts them in from a thread of its own, and `take` gets them out.
-    priv queue: u64,
-    /// What asks macOS for a keyframe.
-    priv force: u64,
+    priv mac: Vec<MacEncoder>,
+    priv nvidia: Vec<NvidiaEncoder>,
     priv options: Options,
     priv mixed: std.bytes.Bytes,
     priv pushed: u64,
@@ -72,115 +73,52 @@ priv const BEHIND: u64 = 2
 priv const ROUND: u64 = 512
 
 /// Starts an encoder on the video chip. It fails if there's none that can do this.
-pub fn open_encoder(options: Options) -> Encoder needs { Mac } fails { Error } {
-    if !(std.os.target() is .MacOs) { fail Error { what: "encoding only works on macOS so far" } }
+pub fn open_encoder(options: Options) -> Encoder needs { Chip } fails { Error } {
     let Options { width: w, height: h, .. } = options
     if options.codec == .Mpeg2 || options.codec == .Mpeg4 || options.codec == .Vc1 { fail Error { what: "there's no encoder for MPEG-2, MPEG-4 or VC-1" } }
     if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || w > 16384 || h > 16384 { fail Error { what: "the width and height must be even, and not 0" } }
     if options.dot_w != options.dot_h && options.codec != .H264 { fail Error { what: "dots that aren't square only work with H.264" } }
     if options.bitrate == 0 || options.rate == 0 || options.key_seconds == 0 || options.dot_w == 0 || options.dot_h == 0 { fail Error { what: "the bitrate, rate, key_seconds and dot can't be 0" } }
-    let queue: u64 = 0
-    let made = Mac.queue(0, MOST_PACKETS.to_i32(), mut queue)
-    if made != 0 { fail Error { what: "macOS didn't make a queue", code: made } }
-    // 'avc1' and 'hvc1'.
-    let codec: u32 = if options.codec == .Hevc { 1752589105 } else { 1635148593 }
-    let session: u64 = 0
-    let begun = Mac.new_encoder(0, w.to_i32(), h.to_i32(), codec, 0, 0, 0, Mac.got_frame_address(), queue, mut session)
-    if begun != 0 {
-        Mac.release(queue)
-        fail Error { what: "macOS has no encoder for this", code: begun }
+    let mac = Vec.new_linear<MacEncoder>()
+    let nvidia = Vec.new_linear<NvidiaEncoder>()
+    let wrong: Option<Error> = .None
+    try { if std.os.target() is .MacOs { mac.push_linear(mac_encoder(options)?) } else { nvidia.push_linear(nvidia_encoder(options)?) } } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } }
+    if wrong is .Some(w) {
+        Vec.drain_with(move mac) { move m => MacEncoder.close(move m) }
+        Vec.drain_with(move nvidia) { move n => NvidiaEncoder.close(move n) }
+        fail w
     }
-    let e = Encoder { session, queue, force: 0, options, mixed: std.bytes.Bytes.new(), pushed: 0, taken: 0, last: std.i64.MIN, times: Vec.filled(ROUND, 0) }
-    if e.set_up() is .Some(what) {
-        e.close()
-        fail Error { what }
-    }
-    e
-}
-
-/// Tells macOS about the options. The answer is what it refused, if anything.
-priv fn Encoder.set_up(mut e: Encoder) -> Option<str> needs { Mac } {
-    if !(std.os.target() is .MacOs) { return .None }
-    let s = e.session
-    let o = e.options
-    let profile = if o.codec == .Hevc { c"HEVC_Main_AutoLevel" } else { c"H264_High_AutoLevel" }
-    if !set_text(s, c"ProfileLevel", profile) { return .Some("the chip can't do this kind of video") }
-    if !set_number(s, c"AverageBitRate", o.bitrate) { return .Some("the chip refused the bitrate") }
-    if !set_number(s, c"ExpectedFrameRate", o.rate) { return .Some("the chip refused the rate") }
-    if !set_number(s, c"MaxKeyFrameIntervalDuration", o.key_seconds) { return .Some("the chip refused key_seconds") }
-    if !set_truth(s, c"AllowFrameReordering", o.reorder) { return .Some("the chip refused the order of pictures") }
-    if !set_truth(s, c"RealTime", o.live) { return .Some("the chip refused live video") }
-    let (primaries, matrix) = match o.colors { .Hd => (c"ITU_R_709_2", c"ITU_R_709_2"), .Sd => (c"SMPTE_C", c"ITU_R_601_4") }
-    if !set_text(s, c"ColorPrimaries", primaries) || !set_text(s, c"TransferFunction", c"ITU_R_709_2") || !set_text(s, c"YCbCrMatrix", matrix) {
-        return .Some("the chip refused the colours")
-    }
-    if o.dot_w != o.dot_h && !set_dot(s, o.dot_w, o.dot_h) { return .Some("the chip refused the shape of the dots") }
-    if Mac.prepare(s) != 0 { return .Some("the chip isn't ready") }
-    let key = mac_text(c"UsingHardwareAcceleratedVideoEncoder")
-    let answer: u64 = 0
-    let asked = Mac.get_property(s, key, 0, mut answer)
-    Mac.release(key)
-    let chip = asked == 0 && answer != 0 && Mac.truth(answer) != 0
-    if answer != 0 { Mac.release(answer) }
-    if !chip { return .Some("macOS would do this without the chip, which is slow") }
-    e.force = Mac.table(0, 1, Mac.find(-2, c"kCFTypeDictionaryKeyCallBacks"), Mac.find(-2, c"kCFTypeDictionaryValueCallBacks"))
-    let name = mac_text(c"EncoderForceKeyframe")
-    Mac.table_set(e.force, name, mac_truth(true))
-    Mac.release(name)
-    .None
+    Encoder { mac: move mac, nvidia: move nvidia, options, mixed: std.bytes.Bytes.new(), pushed: 0, taken: 0, last: std.i64.MIN, times: Vec.filled(ROUND, 0) }
 }
 
 /// How many bytes a picture has.
 pub fn Encoder.picture_size(e: Encoder) -> u64 { e.options.width * e.options.height * 3 / 2 }
 
 /// Hands over a picture to be shown at `at`, which has to be later than the one before. The bytes are copied.
-pub fn Encoder.push(mut e: Encoder, pixels: [u8], at: i64) needs { Mac } fails { Error } { e.hand_over(pixels, at, false)? }
+pub fn Encoder.push(mut e: Encoder, pixels: [u8], at: i64) needs { Chip } fails { Error } { e.hand_over(pixels, at, false)? }
 
 /// As `push`, and makes the picture a keyframe.
-pub fn Encoder.push_key(mut e: Encoder, pixels: [u8], at: i64) needs { Mac } fails { Error } { e.hand_over(pixels, at, true)? }
+pub fn Encoder.push_key(mut e: Encoder, pixels: [u8], at: i64) needs { Chip } fails { Error } { e.hand_over(pixels, at, true)? }
 
-priv fn Encoder.hand_over(mut e: Encoder, pixels: [u8], at: i64, key: bool) needs { Mac } fails { Error } {
-    if !(std.os.target() is .MacOs) { return }
+priv fn Encoder.hand_over(mut e: Encoder, pixels: [u8], at: i64, key: bool) needs { Chip } fails { Error } {
     let w = e.options.width
     let h = e.options.height
     if pixels.len() != e.picture_size() { fail Error { what: "the picture has ${pixels.len()} bytes instead of ${e.picture_size()}" } }
     if at <= e.last { fail Error { what: "each picture has to be shown later than the one before" } }
     if e.pushed - e.taken >= MOST_PACKETS { fail Error { what: "take the finished pictures before more are pushed" } }
-    let p: u64 = 0
-    let pool = Mac.pool(e.session)
-    // 875704438 is '420v': `Nv12` with the brightness from 16 to 235.
-    let made = if pool != 0 { Mac.picture_from(0, pool, mut p) } else { Mac.picture(0, w, h, 875704438, 0, mut p) }
-    if made != 0 || p == 0 { fail Error { what: "macOS didn't make room for a picture", code: made } }
-    let locked = Mac.lock(p, 0)
-    if locked != 0 { Mac.release(p); fail Error { what: "macOS didn't open a picture", code: locked } }
-    rows_in(pixels[..w * h], w, Mac.plane(p, 0), Mac.row(p, 0))
-    match e.options.layout {
-        .Nv12 => rows_in(pixels[w * h..], w, Mac.plane(p, 1), Mac.row(p, 1)),
-        .I420 => {
-            let part = w * h / 4
-            e.mixed.resize(part * 2, 0)
-            mix(pixels[w * h..w * h + part], pixels[w * h + part..], mut e.mixed.slice_mut(0, part * 2))
-            rows_in(e.mixed, w, Mac.plane(p, 1), Mac.row(p, 1))
-        },
+    if e.options.layout == .I420 {
+        let part = w * h / 4
+        e.mixed.resize(part * 2, 0)
+        mix(pixels[w * h..w * h + part], pixels[w * h + part..], mut e.mixed.slice_mut(0, part * 2))
     }
-    let _ = Mac.unlock(p, 0)
-    let none = Time { value: 0, scale: 0, flags: 0, epoch: 0 }
-    let sent = Mac.encode(e.session, p, Time { value: at, scale: TICKS.to_i32(), flags: 1, epoch: 0 }, none, if key { e.force } else { 0 }, 0, 0)
-    Mac.release(p)
-    if sent != 0 { fail Error { what: "the chip refused a picture", code: sent } }
-    // macOS says that the first is decoded when it's shown, and so on, though some are shown before their turn
+    let colour: [u8] = if e.options.layout == .I420 { e.mixed } else { pixels[w * h..] }
+    if !e.mac.is_empty() { e.mac[0].push(pixels[..w * h], colour, at, key)? } else { e.nvidia[0].push(pixels[..w * h], colour, at, key)? }
+    // The chip says that the first is decoded when it's shown, and so on, though some are shown before their turn
     // to be decoded. So all are decoded as much earlier as that takes.
     if e.pushed == 0 { for i in 0..BEHIND { e.times[i] = at - (BEHIND - i).to_i64() * TICKS / e.options.rate.to_i64() } }
     e.times[(e.pushed + BEHIND) % ROUND] = at
     e.last = at
     e.pushed += 1
-}
-
-/// Copies rows of `w` bytes to where they are `far` apart.
-priv fn rows_in(from: [u8], w: u64, to: u64, far: u64) needs { Mac } {
-    if !(std.os.target() is .MacOs) { return }
-    if far == w { let _ = Mac.put(to, from, from.len()); return }
-    for y in 0..from.len() / w { let _ = Mac.put(to + y * far, from[y * w..(y + 1) * w], w) }
 }
 
 /// Puts one byte of `a` and one of `b` next to each other, in turn.
@@ -191,119 +129,32 @@ priv fn mix(a: [u8], b: [u8], mut out: [u8]) {
     }
 }
 
-/// macOS calls this with each finished picture, on a thread of its own, one at a time.
-@target(os: "macos")
-@c_fn("angiogram_got_frame")
-pub fn got_frame(queue: u64, about: u64, status: i32, info: u32, sample: u64) needs { Mac } {
-    if status != 0 || sample == 0 { return }
-    let _ = Mac.retain(sample)
-    if Mac.put_in(queue, sample) != 0 { Mac.release(sample) }
-}
-
 /// The next finished picture, or `None` if there isn't one yet. Take them all after each `push`.
-pub fn Encoder.take(mut e: Encoder) -> Option<Packet> needs { Mac } fails { Error } {
-    if !(std.os.target() is .MacOs) { return .None }
-    let sample = Mac.take_out(e.queue)
-    if sample == 0 { return .None }
+pub fn Encoder.take(mut e: Encoder) -> Option<Packet> needs { Chip } fails { Error } {
     let turn = e.times[e.taken % ROUND]
+    if e.mac.is_empty() {
+        let .Some(p) = e.nvidia[0].take()? else { return .None }
+        e.taken += 1
+        if e.options.reorder { p.decode_at = turn }
+        return .Some(move p)
+    }
+    let sample = e.mac[0].next()
+    if sample == 0 { return .None }
     e.taken += 1
-    let read = try read_sample(sample, e.options)
-    Mac.release(sample)
-    let p = read?
+    let p = e.mac[0].read(sample)?
     if e.options.reorder { p.decode_at = turn }
     .Some(move p)
 }
 
 /// Waits until all that was pushed is encoded. Take the rest after it.
-pub fn Encoder.finish(mut e: Encoder) needs { Mac } fails { Error } {
-    if !(std.os.target() is .MacOs) { return }
-    let done = Mac.complete(e.session, Time { value: 0, scale: 0, flags: 0, epoch: 0 })
-    if done != 0 { fail Error { what: "the chip didn't finish", code: done } }
-}
+pub fn Encoder.finish(mut e: Encoder) needs { Chip } fails { Error } { if !e.mac.is_empty() { e.mac[0].finish()? } else { e.nvidia[0].finish()? } }
 
 /// How many pictures were pushed but not taken. After `finish` and the last `take`, those were left out.
 pub fn Encoder.missing(e: Encoder) -> u64 { e.pushed - e.taken }
 
 /// Stops the encoder. What wasn't taken is gone.
-pub fn Encoder.close(move e: Encoder) needs { Mac } {
-    let Encoder { session, queue, force, .. } = move e
-    if !(std.os.target() is .MacOs) { return }
-    // After this, macOS doesn't call `got_frame` any more.
-    Mac.end_encoder(session)
-    Mac.release(session)
-    let left = Mac.take_out(queue)
-    while left != 0 {
-        Mac.release(left)
-        left = Mac.take_out(queue)
-    }
-    Mac.release(queue)
-    if force != 0 { Mac.release(force) }
-}
-
-priv fn ticks(t: Time) -> Option<i64> {
-    if t.flags & 1 == 0 || t.scale <= 0 { return .None }
-    .Some(t.value * TICKS / t.scale.to_i64())
-}
-
-priv fn read_sample(sample: u64, o: Options) -> Packet needs { Mac } fails { Error } {
-    let codec = o.codec
-    if !(std.os.target() is .MacOs) { fail Error { what: "encoding only works on macOS so far" } }
-    let block = Mac.data_of(sample)
-    let n: u64 = if block != 0 { Mac.block_size(block) } else { 0 }
-    if n == 0 { fail Error { what: "the chip gave a picture without data" } }
-    let body = std.bytes.Bytes.zeroed(n)
-    let got = Mac.block_read(block, 0, n, mut body.slice_mut(0, n))
-    if got != 0 { fail Error { what: "can't read an encoded picture", code: got } }
-    let key = mark_units(mut body.slice_mut(0, n), codec)?
-    let at = ticks(Mac.shown_at(sample)) ?? 0
-    if !key { return Packet { data: move body, at, decode_at: at, key } }
-    let data = headers(Mac.format_of(sample), o)?
-    data.push_bytes(body)
-    Packet { data: move data, at, decode_at: at, key }
-}
-
-/// Each unit comes after its length, and a file wants a mark there instead, which is just as long. The answer is whether one of the units is a keyframe.
-priv fn mark_units(mut d: [u8], codec: Codec) -> bool fails { Error } {
-    let key = false
-    let at: u64 = 0
-    while at < d.len() {
-        if d.len() - at < 5 { fail Error { what: "an encoded picture is cut short" } }
-        let size = d[at].to_u64() << 24 | d[at + 1].to_u64() << 16 | d[at + 2].to_u64() << 8 | d[at + 3].to_u64()
-        if size == 0 || size > d.len() - at - 4 { fail Error { what: "an encoded picture is cut short" } }
-        let kind = d[at + 4]
-        if codec == .Hevc { let k = (kind >> 1) & 63; if k >= 16 && k <= 21 { key = true } } else if kind & 31 == 5 { key = true }
-        d[at] = 0
-        d[at + 1] = 0
-        d[at + 2] = 0
-        d[at + 3] = 1
-        at += 4 + size
-    }
-    key
-}
-
-/// The stream's headers: what a decoder has to know before the first picture.
-priv fn headers(format: u64, o: Options) -> std.bytes.Bytes needs { Mac } fails { Error } {
-    let codec = o.codec
-    if !(std.os.target() is .MacOs) { return std.bytes.Bytes.new() }
-    let out = std.bytes.Bytes.new()
-    let i: u64 = 0
-    let count: u64 = 1
-    while i < count {
-        let p: u64 = 0
-        let n: u64 = 0
-        let prefix: i32 = 0
-        let got = if codec == .Hevc { Mac.hevc_header(format, i, mut p, mut n, mut count, mut prefix) } else { Mac.h264_header(format, i, mut p, mut n, mut count, mut prefix) }
-        if got != 0 || p == 0 || prefix != 4 { fail Error { what: "can't read the stream's headers", code: got } }
-        out.push_u32_be(1)
-        let from = out.len()
-        out.resize(from + n, 0)
-        let _ = Mac.get(mut out.slice_mut(from, from + n), p, n)
-        if o.dot_w != o.dot_h && out.byte(from) & 31 == 7 {
-            let .Some(better) = with_dot(out.view_range(from, from + n), o.dot_w, o.dot_h) else { fail Error { what: "can't write the shape of the dots" } }
-            out.truncate(from)
-            out.push_bytes(better)
-        }
-        i += 1
-    }
-    out
+pub fn Encoder.close(move e: Encoder) needs { Chip } {
+    let Encoder { mac, nvidia, .. } = move e
+    Vec.drain_with(move mac) { move m => MacEncoder.close(move m) }
+    Vec.drain_with(move nvidia) { move n => NvidiaEncoder.close(move n) }
 }

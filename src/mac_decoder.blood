@@ -1,0 +1,171 @@
+/// Decoding with a Mac: its video chip, or macOS's own decoders.
+///
+/// It's one of the makers that `decoder.blood` can hand pictures to. This one is asked for each picture right after it was
+/// handed over, and keeps it in macOS's memory until it's taken.
+namespace angiogram
+
+linear struct MacDecoder {
+    /// 0 until the headers were seen.
+    session: u64,
+    format: u64,
+    /// Where macOS puts what it decoded.
+    queue: u64,
+    chip: bool,
+    deep: bool,
+    /// The shape of a dot, for H.264 and HEVC.
+    dot: (u64, u64),
+    /// What the brightness means, for HEVC.
+    light: Light,
+}
+
+/// What became of new headers: the decoder goes on with them, or it has to begin again at a keyframe, or they make no sense.
+@derive(Copy, Eq)
+priv enum Heard { Same, Fresh, Damaged }
+
+priv fn mac_decoder(chip: bool, deep: bool) -> MacDecoder needs { Mac } fails { Error } {
+    let queue: u64 = 0
+    if std.os.target() is .MacOs {
+        let made = Mac.queue(0, 16, mut queue)
+        if made != 0 { fail Error { what: "macOS didn't make a queue", code: made } }
+    }
+    MacDecoder { session: 0, format: 0, queue, chip, deep, dot: (1, 1), light: .Plain }
+}
+
+/// Takes in new headers. After `Fresh`, `start` has to follow.
+fn MacDecoder.hear(mut m: MacDecoder, h: Headers) -> Heard needs { Mac } {
+    if !(std.os.target() is .MacOs) { return .Same }
+    let next: u64 = 0
+    let made: i32 = 0
+    if h.codec == .Mpeg2 {
+        // 'mp2v'.
+        made = Mac.format(0, 1836069494, h.width.to_i32(), h.height.to_i32(), 0, mut next)
+    } else {
+        if h.sets.len() < (if h.codec == .Hevc { 3 } else { 2 }) { return .Same }
+        // They have to stay in one place while macOS reads them.
+        let kept: Vec<u64> = []
+        let places: Vec<u64> = []
+        let sizes: Vec<u64> = []
+        for s in h.sets {
+            let data = Mac.data(0, s, s.len().to_i64())
+            kept.push(data)
+            places.push(Mac.data_place(data))
+            sizes.push(s.len())
+        }
+        made = if h.codec == .Hevc { Mac.hevc_format(0, places.len(), places, sizes, 4, 0, mut next) } else { Mac.h264_format(0, places.len(), places, sizes, 4, mut next) }
+        for data in kept { Mac.release(data) }
+    }
+    if made != 0 || next == 0 { return .Damaged }
+    drop_it(m.format)
+    m.format = next
+    m.dot = dot_of(next)
+    if h.codec == .Hevc { m.light = light_of(next) }
+    if m.session != 0 && Mac.accepts(m.session, next) != 0 { .Same } else { .Fresh }
+}
+
+/// Begins a session for the format. The answer is macOS's number for what went wrong, or 0.
+fn MacDecoder.start(mut m: MacDecoder) -> i32 needs { Mac } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let wish = picture_wish(m.deep)
+    let session: u64 = 0
+    let how: u64 = if m.chip { 0 } else { processor_wish() }
+    let made = Mac.new_decoder(0, m.format, how, wish, Caller { f: Mac.got_picture_address(), about: m.queue }, mut session)
+    drop_it(wish)
+    drop_it(how)
+    if made != 0 || session == 0 { return if made != 0 { made } else { -1 } }
+    m.session = session
+    0
+}
+
+fn MacDecoder.end(mut m: MacDecoder) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    if m.session == 0 { return }
+    let _ = Mac.wait(m.session)
+    Mac.end_decoder(m.session)
+    Mac.release(m.session)
+    m.session = 0
+}
+
+/// The picture that was just decoded, or 0 if there's none.
+fn MacDecoder.taken(mut m: MacDecoder) -> u64 needs { Mac } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let raw = Mac.take_out(m.queue)
+    // One that's left behind would go out as the next one.
+    let extra = Mac.take_out(m.queue)
+    while extra != 0 { Mac.release(extra); extra = Mac.take_out(m.queue) }
+    raw
+}
+
+fn MacDecoder.uses_chip(m: MacDecoder) -> bool needs { Mac } {
+    if !(std.os.target() is .MacOs) { return false }
+    if m.session == 0 { return false }
+    let key = mac_text(c"UsingHardwareAcceleratedVideoDecoder")
+    let answer: u64 = 0
+    let asked = Mac.get_property(m.session, key, 0, mut answer)
+    Mac.release(key)
+    let chip = asked == 0 && answer != 0 && Mac.truth(answer) != 0
+    drop_it(answer)
+    chip
+}
+
+fn MacDecoder.close(move m: MacDecoder) needs { Mac } {
+    m.end()
+    let MacDecoder { format, queue, .. } = move m
+    drop_it(format)
+    drop_it(queue)
+}
+
+/// Has macOS decode `body`, and waits for that. If that went well, the picture is in the queue then.
+fn MacDecoder.decode(mut d: MacDecoder, body: [u8]) needs { Mac } fails { Error } {
+    if !(std.os.target() is .MacOs) { return }
+    let n = body.len()
+    if n == 0 { return }
+    let block: u64 = 0
+    // 1 has the memory made now.
+    let made = Mac.block(0, 0, n, 0, 0, 0, n, 1, mut block)
+    if made != 0 { fail Error { what: "macOS didn't make room for a picture", code: made } }
+    let written = Mac.block_write(body, block, 0, n)
+    let sample: u64 = 0
+    let sizes: Vec<u64> = [n]
+    let wrapped = if written == 0 { Mac.sample(0, block, d.format, 1, 0, 0, 1, sizes, mut sample) } else { written }
+    Mac.release(block)
+    if wrapped != 0 { fail Error { what: "macOS didn't take a picture", code: wrapped } }
+    let info: u32 = 0
+    // Without flags, `got_picture` was called by the time this comes back.
+    let _ = Mac.decode(d.session, sample, 0, 0, mut info)
+    Mac.release(sample)
+}
+
+/// macOS calls this with each picture. It also hands over two times, which aren't needed.
+@target(os: "macos")
+@c_fn("angiogram_got_picture")
+pub fn got_picture(queue: u64, about: u64, status: i32, info: u32, picture: u64) needs { Mac } {
+    if status != 0 || picture == 0 { return }
+    let _ = Mac.retain(picture)
+    if Mac.put_in(queue, picture) != 0 { Mac.release(picture) }
+}
+
+/// Copies a picture from macOS's memory, which has gaps after each row.
+priv fn copy_out(h: Held, deep: bool, light: Light) -> Picture needs { Mac } fails { Error } {
+    if !(std.os.target() is .MacOs) { fail Error { what: "this needs macOS" } }
+    let width = Mac.width(h.raw)
+    let height = Mac.height(h.raw)
+    // 1 is for reading only.
+    let locked = Mac.lock(h.raw, 1)
+    if locked != 0 { fail Error { what: "macOS didn't open a picture", code: locked } }
+    // Both colour parts of a dot take as much as two dots of brightness, so an odd width goes up.
+    let wide = (width + 1) / 2 * 2
+    let low = (height + 1) / 2
+    let size: u64 = if deep { 2 } else { 1 }
+    let bright = width * height * size
+    let pixels = std.bytes.Bytes.zeroed(bright + wide * low * size)
+    rows_out(Mac.plane(h.raw, 0), Mac.row(h.raw, 0), mut pixels.slice_mut(0, bright), width * size)
+    rows_out(Mac.plane(h.raw, 1), Mac.row(h.raw, 1), mut pixels.slice_mut(bright, bright + wide * low * size), wide * size)
+    let _ = Mac.unlock(h.raw, 1)
+    Picture { pixels: move pixels, width, height, at: h.at, interlaced: h.interlaced, top_first: h.top_first, dot_w: h.dot_w, dot_h: h.dot_h, deep, light }
+}
+
+priv fn rows_out(from: u64, far: u64, mut to: [u8], w: u64) needs { Mac } {
+    if !(std.os.target() is .MacOs) { return }
+    if far == w { let n = to.len(); let _ = Mac.get(mut to, from, n); return }
+    for y in 0..to.len() / w { let _ = Mac.get(mut to[y * w..(y + 1) * w], from + y * far, w) }
+}

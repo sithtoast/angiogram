@@ -1,0 +1,351 @@
+/// Encoding with an NVIDIA chip. It's one of the makers that `encoder.blood` can hand pictures to.
+///
+/// Pictures go round a few places, each with room for one that goes in and for what comes out. What's done comes out in the
+/// order it's decoded, and the driver waits if it isn't done yet. So a few are kept under way, and that never takes long.
+namespace angiogram
+
+linear struct NvidiaEncoder {
+    link: NvidiaLink,
+    session: u64,
+    options: Options,
+    /// The places.
+    into: Vec<u64>,
+    out: Vec<u64>,
+    /// How many were handed over, how many of those the chip has all it needs for, and how many were read.
+    sent: u64,
+    ready: u64,
+    read: u64,
+    ended: bool,
+    /// Those that had to be read before anyone asked.
+    done: Vec<Packet>,
+}
+
+priv const NVIDIA_PLACES: u64 = 8
+
+// Kinds, forms and presets are numbers of 16 bytes. These are their two halves.
+priv const NVIDIA_H264: (u64, u64) = (0x4ca44e636bc82762, 0xbff621f3501e85aa)
+priv const NVIDIA_HEVC: (u64, u64) = (0x4d7b4522790cdc88, 0x03765f97a9bd2594)
+priv const NVIDIA_HIGH: (u64, u64) = (0x4b894f7ae7cbc309, 0x10e32bc937d52aaf)
+priv const NVIDIA_MAIN: (u64, u64) = (0x40fab55bb514c39a, 0xecfd4d3b25f18f87)
+/// The fourth of seven, from the quickest to the best.
+priv const NVIDIA_PRESET: (u64, u64) = (0x4862df0690a7b826, 0x8186a0736dcdd2b9)
+
+// The versions of what's handed over.
+priv const PRESET_VERSION: u32 = 4043571211
+priv const CONFIG_VERSION: u32 = 4043767819
+priv const SETUP_VERSION: u32 = 4043636747
+priv const PICTURE_VERSION: u32 = 4043571211
+
+/// The driver's number for "it's taken in, but others have to come first".
+priv const NEEDS_MORE: i32 = 17
+
+priv fn put_pair(at: u64, p: (u64, u64)) needs { Nvidia } { let (a, b) = p; put_u64(at, a); put_u64(at + 8, b) }
+
+/// Sets the bit `n` of the number at `at`, or takes it away.
+priv fn put_bit(at: u64, n: u32, on: bool) needs { Nvidia } {
+    let bit: u32 = 1 << n
+    let was = get_u32(at)
+    put_u32(at, if on { was | bit } else if was & bit != 0 { was - bit } else { was })
+}
+
+priv fn encoder_says(code: i32) -> str {
+    match code {
+        10 => "it has no memory left, or it already encodes as much at once as it may",
+        15 => "the driver has another version than its libraries",
+        21 => "it already encodes as much at once as it may",
+        2 | 3 | 8 | 12 => "it can't do that",
+        _ => "number $code",
+    }
+}
+
+/// Begins work with the driver's encoder. Nothing is set up yet.
+priv fn nvidia_session(l: NvidiaLink) -> u64 needs { Nvidia } fails { Error } {
+    if !(std.os.target() is .Linux) { fail Error { what: "this needs Linux" } }
+    let wish = Nvidia.room(1, 1552)
+    if wish == 0 { fail Error { what: "there's no memory left" } }
+    put_u32(wish, FIRST_VERSION)
+    put_u32(wish + 4, 1)
+    put_u64(wish + 8, l.context)
+    put_u32(wish + 24, NVIDIA_VERSION)
+    let session: u64 = 0
+    l.enter()
+    let made = Nvidia.new_encoder(wish, mut session)
+    // The driver asks for that even if it went wrong.
+    if made != 0 && session != 0 { let _ = Nvidia.end_encoder(session) }
+    l.leave()
+    Nvidia.give_back(wish)
+    if made != 0 || session == 0 { fail Error { what: "the ${l.name()} didn't begin to encode: ${encoder_says(made)}", code: made } }
+    session
+}
+
+/// Whether the chip has an encoder for this.
+priv fn nvidia_has(session: u64, kind: (u64, u64)) -> bool needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return false }
+    let count: u32 = 0
+    if Nvidia.kind_count(session, mut count) != 0 || count == 0 || count > 64 { return false }
+    let all = std.bytes.Bytes.zeroed(count.to_u64() * 16)
+    let n = all.len()
+    let got: u32 = 0
+    if Nvidia.kinds(session, mut all.slice_mut(0, n), count, mut got) != 0 { return false }
+    let (a, b) = kind
+    for i in 0..got.to_u64() {
+        let same = i * 16 + 16 <= n
+        for k in 0..8 { if same && (all.byte(i * 16 + k).to_u64() != (a >> (k * 8)) & 255 || all.byte(i * 16 + 8 + k).to_u64() != (b >> (k * 8)) & 255) { same = false } }
+        if same { return true }
+    }
+    false
+}
+
+/// What the chip says about one of the things it can do, or 0.
+priv fn nvidia_can(session: u64, kind: (u64, u64), what: u32) -> i32 needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return 0 }
+    let ask = Nvidia.room(1, 256)
+    if ask == 0 { return 0 }
+    put_u32(ask, FIRST_VERSION)
+    put_u32(ask + 4, what)
+    let answer: i32 = 0
+    let (a, b) = kind
+    let went = Nvidia.can_encode(session, a, b, ask, mut answer)
+    Nvidia.give_back(ask)
+    if went != 0 { 0 } else { answer }
+}
+
+priv fn nvidia_encoder(options: Options) -> NvidiaEncoder needs { Nvidia } fails { Error } {
+    let link = nvidia_link()?
+    let session = try { nvidia_session(link)? } catch { Error { what, code } => { link.close(); fail Error { what, code } } }
+    let e = NvidiaEncoder { link, session, options, into: [], out: [], sent: 0, ready: 0, read: 0, ended: false, done: [] }
+    link.enter()
+    let failed: Option<Error> = try { e.set_up()?; .None } catch { Error { what, code } => .Some(Error { what, code }) }
+    link.leave()
+    if failed is .Some(f) { e.close(); fail f }
+    e
+}
+
+/// What went wrong, with what the driver says about it.
+fn NvidiaEncoder.wrong(e: NvidiaEncoder, what: str, code: i32) -> Error needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return Error { what: what.clone() } }
+    let more = text_at(Nvidia.mistake(e.session)).trim()
+    Error { what: "the ${e.link.name()} $what: ${encoder_says(code)}${if more == "" { "" } else { " ($more)" }}", code }
+}
+
+fn NvidiaEncoder.set_up(mut e: NvidiaEncoder) needs { Nvidia } fails { Error } {
+    if !(std.os.target() is .Linux) { return }
+    let o = e.options
+    let hevc = o.codec == .Hevc
+    let kind = if hevc { NVIDIA_HEVC } else { NVIDIA_H264 }
+    let name = e.link.name()
+    if !nvidia_has(e.session, kind) { fail Error { what: "the $name has no encoder for ${if hevc { "HEVC" } else { "H.264" }}" } }
+    // 16 and 17 are the most dots in a row, and rows.
+    let most_w = nvidia_can(e.session, kind, 16)
+    let most_h = nvidia_can(e.session, kind, 17)
+    if most_w > 0 && o.width.to_i64() > most_w.to_i64() || most_h > 0 && o.height.to_i64() > most_h.to_i64() { fail Error { what: "the $name can't encode pictures of ${o.width} by ${o.height}" } }
+    // The preset, and in it the settings, which begin after 8 bytes.
+    let preset = Nvidia.room(1, 5128)
+    let setup = Nvidia.room(1, 1808)
+    defer { if preset != 0 { Nvidia.give_back(preset) }; if setup != 0 { Nvidia.give_back(setup) } }
+    if preset == 0 || setup == 0 { fail Error { what: "there's no memory left" } }
+    let c = preset + 8
+    put_u32(preset, PRESET_VERSION)
+    put_u32(c, CONFIG_VERSION)
+    let (k1, k2) = kind
+    let (p1, p2) = NVIDIA_PRESET
+    // 1 is for good pictures, rather than for the least delay.
+    let got = Nvidia.preset(e.session, k1, k2, p1, p2, 1, preset)
+    if got != 0 { fail e.wrong("has no such settings", got) }
+    let gop = (o.key_seconds * o.rate).to_u32()
+    let bits = (if o.bitrate > 800000000 { 800000000 } else { o.bitrate }).to_u32()
+    put_u32(c, CONFIG_VERSION)
+    put_pair(c + 4, if hevc { NVIDIA_MAIN } else { NVIDIA_HIGH })
+    put_u32(c + 20, gop)
+    // Two that are reordered between others, if the chip can do that.
+    put_u32(c + 24, if o.reorder && nvidia_can(e.session, kind, 0) >= 2 { 3 } else { 1 })
+    // 1 is whole pictures.
+    put_u32(c + 32, 1)
+    // The bitrate can go up by half where a picture needs it, and two seconds are made up for.
+    let rate = c + 40
+    put_u32(rate + 4, 1)
+    put_u32(rate + 20, bits)
+    put_u32(rate + 24, bits / 2 * 3)
+    put_u32(rate + 28, bits * 2)
+    put_u32(rate + 32, 0)
+    // More bits for smooth areas, where mistakes are seen first. And no looking ahead, which would keep pictures back.
+    put_bit(rate + 36, 3, true)
+    put_bit(rate + 36, 5, false)
+    put_u32(rate + 88, get_u32(rate + 88) & 65535)
+    let own = c + 168
+    // Each keyframe has the headers in front, and the mark for a new picture isn't needed.
+    if hevc { put_bit(own + 16, 4, false); put_bit(own + 16, 7, true); put_u32(own + 20, gop); put_u32(own + 180, 0) }
+    else { put_bit(own, 6, false); put_bit(own, 12, true); put_u32(own + 8, gop); put_u32(own + 200, 0) }
+    let said = own + (if hevc { 64 } else { 72 })
+    put_u32(said + 8, 1)
+    put_u32(said + 12, 5)
+    put_u32(said + 16, 0)
+    put_u32(said + 20, 1)
+    // As in the standards: 1 is HD, and 6 is older television in America. Both have the same curve.
+    let (dots, matrix): (u32, u32) = if o.colors == .Hd { (1, 1) } else { (6, 6) }
+    put_u32(said + 24, dots)
+    put_u32(said + 28, 1)
+    put_u32(said + 32, matrix)
+
+    put_u32(setup, SETUP_VERSION)
+    put_pair(setup + 4, kind)
+    put_pair(setup + 20, NVIDIA_PRESET)
+    put_u32(setup + 36, o.width.to_u32())
+    put_u32(setup + 40, o.height.to_u32())
+    // The shape of the whole picture, from that of a dot.
+    let wide = o.width * o.dot_w
+    let high = o.height * o.dot_h
+    let x = wide
+    let y = high
+    while y != 0 { let rest = x % y; x = y; y = rest }
+    put_u32(setup + 44, (wide / x).to_u32())
+    put_u32(setup + 48, (high / x).to_u32())
+    put_u32(setup + 52, o.rate.to_u32())
+    put_u32(setup + 56, 1)
+    // The driver decides which pictures are reordered, and is asked for them rather than calling.
+    put_u32(setup + 60, 0)
+    put_u32(setup + 64, 1)
+    put_u64(setup + 88, c)
+    put_u32(setup + 96, o.width.to_u32())
+    put_u32(setup + 100, o.height.to_u32())
+    put_u32(setup + 136, 1)
+    let made = Nvidia.set_up(e.session, setup)
+    if made != 0 { fail e.wrong("didn't take the settings", made) }
+
+    let place = Nvidia.room(1, 776)
+    if place == 0 { fail Error { what: "there's no memory left" } }
+    defer Nvidia.give_back(place)
+    for _ in 0..NVIDIA_PLACES {
+        put_u32(place, FIRST_VERSION)
+        put_u32(place + 4, o.width.to_u32())
+        put_u32(place + 8, o.height.to_u32())
+        put_u32(place + 12, 0)
+        // `Nv12`.
+        put_u32(place + 16, 1)
+        put_u64(place + 24, 0)
+        let into = Nvidia.new_input(e.session, place)
+        if into != 0 { fail e.wrong("has no room for pictures", into) }
+        e.into.push(get_u64(place + 24))
+        put_u32(place, FIRST_VERSION)
+        put_u32(place + 4, 0)
+        put_u32(place + 8, 0)
+        put_u32(place + 16, 0)
+        put_u32(place + 20, 0)
+        put_u64(place + 24, 0)
+        let out = Nvidia.new_output(e.session, place)
+        if out != 0 { fail e.wrong("has no room for what it encodes", out) }
+        e.out.push(get_u64(place + 16))
+    }
+}
+
+/// Hands over a picture, whose colours are `Nv12`.
+fn NvidiaEncoder.push(mut e: NvidiaEncoder, bright: [u8], colour: [u8], at: i64, key: bool) needs { Nvidia } fails { Error } {
+    if !(std.os.target() is .Linux) { return }
+    if e.ended { fail Error { what: "nothing can be pushed after `finish`" } }
+    // All places are taken, so the oldest has to get out first.
+    if e.sent - e.read >= NVIDIA_PLACES { let p = e.read_next()?; e.done.push(move p) }
+    let place = e.sent % NVIDIA_PLACES
+    let w = e.options.width
+    let into = e.into[place]
+    e.link.enter()
+    defer e.link.leave()
+    // How to open the place, and then the picture.
+    let work = Nvidia.room(1, 3344)
+    if work == 0 { fail Error { what: "there's no memory left" } }
+    defer Nvidia.give_back(work)
+    put_u32(work, FIRST_VERSION)
+    put_u64(work + 8, into)
+    let opened = Nvidia.open_input(e.session, work)
+    if opened != 0 { fail e.wrong("didn't open a place for a picture", opened) }
+    let to = get_u64(work + 16)
+    let far = get_u32(work + 24)
+    nvidia_rows(bright, w, to, far.to_u64())
+    nvidia_rows(colour, w, to + far.to_u64() * e.options.height, far.to_u64())
+    let closed = Nvidia.close_input(e.session, into)
+    if closed != 0 { fail e.wrong("didn't take a picture", closed) }
+    for i in 0..4 { put_u64(work + i * 8, 0) }
+    put_u32(work, PICTURE_VERSION)
+    put_u32(work + 4, w.to_u32())
+    put_u32(work + 8, e.options.height.to_u32())
+    put_u32(work + 12, far)
+    // A keyframe, with the headers.
+    if key { put_u32(work + 16, 2 | 4) }
+    put_u32(work + 20, (e.sent & 4294967295).to_u32())
+    put_i64(work + 24, at)
+    put_u64(work + 32, (TICKS / e.options.rate.to_i64()).to_u64())
+    put_u64(work + 40, into)
+    put_u64(work + 48, e.out[place])
+    put_u32(work + 64, 1)
+    put_u32(work + 68, 1)
+    let went = Nvidia.encode(e.session, work)
+    if went != 0 && went != NEEDS_MORE { fail e.wrong("refused a picture", went) }
+    e.sent += 1
+    if went == 0 { e.ready = e.sent }
+}
+
+priv fn nvidia_rows(from: [u8], w: u64, to: u64, far: u64) needs { Nvidia } {
+    if !(std.os.target() is .Linux) { return }
+    if far == w { let _ = Nvidia.write(to, from, from.len()); return }
+    for y in 0..from.len() / w { let _ = Nvidia.write(to + y * far, from[y * w..(y + 1) * w], w) }
+}
+
+/// Reads the oldest one that's under way.
+fn NvidiaEncoder.read_next(mut e: NvidiaEncoder) -> Packet needs { Nvidia } fails { Error } {
+    if !(std.os.target() is .Linux) || e.read >= e.ready { fail Error { what: "the chip keeps too many pictures back" } }
+    let out = e.out[e.read % NVIDIA_PLACES]
+    e.link.enter()
+    defer e.link.leave()
+    let work = Nvidia.room(1, 1544)
+    if work == 0 { fail Error { what: "there's no memory left" } }
+    defer Nvidia.give_back(work)
+    put_u32(work, FIRST_VERSION)
+    put_u64(work + 8, out)
+    let opened = Nvidia.open_output(e.session, work)
+    if opened != 0 { fail e.wrong("didn't give back what it encoded", opened) }
+    let n = get_u32(work + 36).to_u64()
+    let data = std.bytes.Bytes.zeroed(n)
+    if n > 0 { let _ = Nvidia.read(mut data.slice_mut(0, n), get_u64(work + 56), n) }
+    let at = get_i64(work + 40)
+    // 3 is a keyframe.
+    let key = get_u32(work + 64) == 3
+    let _ = Nvidia.close_output(e.session, out)
+    e.read += 1
+    Packet { data: move data, at, decode_at: at, key }
+}
+
+/// The next finished picture. The last ones stay under way until there are others behind them: one with live video, and else three.
+fn NvidiaEncoder.take(mut e: NvidiaEncoder) -> Option<Packet> needs { Nvidia } fails { Error } {
+    if !e.done.is_empty() { let first = e.done.remove(0) ?? return .None; return .Some(move first) }
+    let behind: u64 = if e.ended { 0 } else if e.options.live { 1 } else { 3 }
+    if e.ready <= e.read + behind { return .None }
+    .Some(e.read_next()?)
+}
+
+fn NvidiaEncoder.finish(mut e: NvidiaEncoder) needs { Nvidia } fails { Error } {
+    if !(std.os.target() is .Linux) || e.ended { return }
+    e.ended = true
+    if e.sent == 0 { return }
+    e.link.enter()
+    defer e.link.leave()
+    let work = Nvidia.room(1, 3344)
+    if work == 0 { fail Error { what: "there's no memory left" } }
+    defer Nvidia.give_back(work)
+    put_u32(work, PICTURE_VERSION)
+    // Nothing comes after this.
+    put_u32(work + 16, 8)
+    let went = Nvidia.encode(e.session, work)
+    if went != 0 { fail e.wrong("didn't finish", went) }
+    e.ready = e.sent
+}
+
+fn NvidiaEncoder.close(move e: NvidiaEncoder) needs { Nvidia } {
+    if !e.ended { try { e.finish()? } catch { Error { .. } => () } }
+    let NvidiaEncoder { link, session, into, out, .. } = move e
+    if !(std.os.target() is .Linux) { return }
+    link.enter()
+    for p in into { let _ = Nvidia.end_input(session, p) }
+    for p in out { let _ = Nvidia.end_output(session, p) }
+    let _ = Nvidia.end_encoder(session)
+    link.leave()
+    link.close()
+}
