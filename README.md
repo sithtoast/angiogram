@@ -17,7 +17,7 @@ Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and enc
 It needs Blood 0.0.22, and one of these:
 
 - Apple silicon with macOS 15 or later.
-- Linux on x86-64 or arm64. For the chip, NVIDIA's driver has to be there, version 471 or newer. It's only looked for while a program runs, so programs start without it, too. **So far this was only tested against a made-up driver, and not with a real chip.** See [`test/nvidia`](test/nvidia).
+- Linux on x86-64 or arm64. For the chip, NVIDIA's driver has to be there, version 471 or newer. It's only looked for while a program runs, so programs start without it, too. A Quadro P2000 with driver 580 on x86-64 is known to work. The tests use a made-up driver: see [`test/nvidia`](test/nvidia).
 
 For Windows it isn't meant yet.
 
