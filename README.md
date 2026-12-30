@@ -32,13 +32,13 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 | Decoding VP8 | Not yet. By NVIDIA's list, a P2000 can't |
 | Decoding AV1 (RTX 30 and newer), and encoding it (RTX 40 and newer) | Not yet |
 
-| With AMD's and Intel's chips, on Fedora 45 | Radeon RX 7900 XTX (Mesa 26.2.3) | Intel Arrow Lake (iHD 26.2.4) |
+| With AMD's and Intel's chips, on Fedora 45 | Radeon RX 7900 XTX (Mesa 26.2.3 and 26.3.2) | Intel Arrow Lake (iHD 26.2.4 and 26.3.5) |
 |---|---|---|
 | Encoding AV1 from the computer's memory, and a keyframe when asked for | Yes | Yes |
-| Another bitrate on the way | Yes, but it makes far less than asked for: about 360 kbit/s instead of 3000 with the test pictures | Yes. It takes about a second to get there |
+| Another bitrate on the way | Yes. In the runs with Mesa 26.2.3 it made far less than asked for, about 360 kbit/s instead of 3000. In the one with 26.3.2 it made 3025 | Yes. It takes up to a second to get there |
 | Encoding pictures that are on the card | Yes, also a real screen of 3840 by 1080 with 10 bits | Yes, with 8 bits. No screen was on it |
 | Encoding H.264 and HEVC | Not yet, only with the made-up driver: Fedora's own driver doesn't offer it | Not yet, only with the made-up driver: Fedora's own driver doesn't offer it |
-| Decoding AV1 and VP9 | Not yet, only with the made-up driver | Not yet, only with the made-up driver |
+| Decoding AV1 and VP9 | Yes: 24 films, with the very same pictures as the decoder here | Yes, the same |
 
 A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
 
