@@ -59,12 +59,8 @@ priv fn with_dot(sps: [u8], w: u64, h: u64) -> Option<std.bytes.Bytes> {
     write_bits(mut out, h, 16)
     let _ = read_bits(mut b, 1)
     while b.at < end { write_bits(mut out, read_bits(mut b, 1), 1) }
+    // The caller has the mark already.
     let whole = std.bytes.Bytes.new()
-    zeros = 0
-    for x in out.d {
-        if zeros >= 2 && x <= 3 { whole.push_byte(3); zeros = 0 }
-        whole.push_byte(x)
-        zeros = if x == 0 { zeros + 1 } else { 0 }
-    }
+    whole.push_bytes(marked(out.d)[4..])
     .Some(move whole)
 }

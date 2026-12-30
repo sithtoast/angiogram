@@ -1,0 +1,363 @@
+/// Writes what H.264 and HEVC say before their pictures, for video chips that only make the pictures themselves: the headers for all
+/// pictures, and the one that each begins with. They're as ITU-T H.264 and H.265 have them, and what they choose is what FFmpeg
+/// chooses for these drivers, as those are tried best with that. Drivers read them, and some write them anew.
+///
+/// Each picture is made from the one before, and none waits for others.
+namespace angiogram
+
+/// A header, and how many bits of it count. What follows goes on right behind those, even within a byte.
+priv struct Headed { d: Vec<u8>, bits: u64 }
+
+/// What all pictures have in common.
+@derive(Copy)
+priv struct H26Plan {
+    /// How large the pictures are to be shown.
+    w: u64,
+    h: u64,
+    /// How large they're made: in whole blocks.
+    made_w: u64,
+    made_h: u64,
+    rate: u64,
+    /// As each of the two numbers them.
+    level: u64,
+    /// Colours, brightness and how they're mixed, in the numbers of H.273.
+    tone: [u64; 3],
+    dot_w: u64 = 1,
+    dot_h: u64 = 1,
+    /// Only for H.264: whether it can transform larger blocks, which is what "High" is about, and else it's "Main".
+    high: bool = true,
+    /// The rest is only for HEVC. How large blocks and what's transformed are, at least and at most, as powers of 2.
+    least_block: u64 = 4,
+    most_block: u64 = 5,
+    least_turned: u64 = 2,
+    most_turned: u64 = 5,
+    /// How often what's transformed can be divided.
+    deep_inter: u64 = 3,
+    deep_intra: u64 = 3,
+    /// What the chip does: uneven halves, softer edges, movements of the last picture, blocks that aren't transformed, and coarser ones.
+    uneven: bool = true,
+    softer: bool = false,
+    recalls: bool = false,
+    skips: bool = false,
+    varies: bool = true,
+    /// Whether pictures have to be told as made from two others, which are then the same one.
+    twice: bool = false,
+}
+
+/// Writes what `read_number` reads: so many zeros, a one, and then as many bits.
+priv fn write_number(mut b: Bits, v: u64) {
+    let n: u64 = 1
+    while (v + 1) >> n > 0 { n += 1 }
+    write_bits(mut b, 0, n - 1)
+    write_bits(mut b, v + 1, n)
+}
+priv fn write_flag(mut b: Bits, on: bool) { write_bits(mut b, if on { 1 } else { 0 }, 1) }
+
+/// Puts the mark in front, and a 3 after two zeros wherever it could look like a mark.
+priv fn marked(plain: Vec<u8>) -> Vec<u8> {
+    let d: Vec<u8> = [0, 0, 0, 1]
+    let zeros: u64 = 0
+    for x in plain {
+        if zeros >= 2 && x <= 3 { d.push(3); zeros = 0 }
+        d.push(x)
+        zeros = if x == 0 { zeros + 1 } else { 0 }
+    }
+    d
+}
+
+/// Ends a header that nothing follows: a one, and zeros up to a whole byte.
+priv fn whole(move b: Bits) -> Vec<u8> {
+    let b = move b
+    write_bits(mut b, 1, 1)
+    marked(b.d)
+}
+
+/// Ends one that a picture follows.
+priv fn open_ended(move b: Bits) -> Headed {
+    let d = marked(b.d)
+    let spare = (8 - b.at % 8) % 8
+    let bits = d.len() * 8 - spare
+    Headed { d: move d, bits }
+}
+
+/// The colours: any kind of film, the narrow range, and what the three numbers say.
+priv fn write_tone(mut b: Bits, tone: [u64; 3]) {
+    write_bits(mut b, 1, 1)
+    write_bits(mut b, 5, 3)
+    write_bits(mut b, 0, 1)
+    write_bits(mut b, 1, 1)
+    for t in tone { write_bits(mut b, t, 8) }
+}
+
+// H.264.
+
+/// The lowest level whose limits aren't passed, as H.264 numbers them. The highest is for all beyond them, too.
+priv fn h264_level(w: u64, h: u64, rate: u64, bitrate: u64, high: bool) -> u64 {
+    // The most blocks a second, in a picture, and in the pictures that are kept, and thousands of bits a second.
+    let all: [(u64, u64, u64, u64, u64); 19] = [
+        (10, 1485, 99, 396, 64), (11, 3000, 396, 900, 192), (12, 6000, 396, 2376, 384), (13, 11880, 396, 2376, 768), (20, 11880, 396, 2376, 2000),
+        (21, 19800, 792, 4752, 4000), (22, 20250, 1620, 8100, 4000), (30, 40500, 1620, 8100, 10000), (31, 108000, 3600, 18000, 14000),
+        (32, 216000, 5120, 20480, 20000), (40, 245760, 8192, 32768, 20000), (41, 245760, 8192, 32768, 50000), (42, 522240, 8704, 34816, 50000),
+        (50, 589824, 22080, 110400, 135000), (51, 983040, 36864, 184320, 240000), (52, 2073600, 36864, 184320, 240000),
+        (60, 4177920, 139264, 696320, 240000), (61, 8355840, 139264, 696320, 480000), (62, 16711680, 139264, 696320, 800000),
+    ]
+    let across = (w + 15) / 16
+    let down = (h + 15) / 16
+    let n = across * down
+    for l in all {
+        let (level, a_second, most, kept, kbits) = l
+        if n * rate <= a_second && n <= most && across * across <= most * 8 && down * down <= most * 8 && n <= kept && bitrate <= kbits * (if high { 1250 } else { 1000 }) { return level }
+    }
+    62
+}
+
+/// How many bits the number of a picture has. It begins with 0 at each keyframe.
+priv const H264_COUNT: u64 = 8
+
+/// The headers for all pictures. They're 4:2:0 with 8 bits, and only use the one before.
+priv fn h264_series_headers(p: H26Plan) -> Vec<u8> {
+    let b = Bits { d: [] }
+    write_bits(mut b, 0x67, 8)
+    // Which kind, that there are only whole pictures in the order that they're shown, and the level.
+    write_bits(mut b, if p.high { 100 } else { 77 }, 8)
+    write_bits(mut b, if p.high { 0x0c } else { 0x4c }, 8)
+    write_bits(mut b, p.level, 8)
+    write_number(mut b, 0)
+    if p.high {
+        write_number(mut b, 1)
+        write_number(mut b, 0)
+        write_number(mut b, 0)
+        write_bits(mut b, 0, 2)
+    }
+    // How long a picture's number is. 2 says that it's also the order in which they're shown. One is kept, and no number is left out.
+    write_number(mut b, H264_COUNT - 4)
+    write_number(mut b, 2)
+    write_number(mut b, 1)
+    write_bits(mut b, 0, 1)
+    write_number(mut b, p.made_w / 16 - 1)
+    write_number(mut b, p.made_h / 16 - 1)
+    write_bits(mut b, 3, 2)
+    let cut = p.made_w != p.w || p.made_h != p.h
+    write_flag(mut b, cut)
+    if cut {
+        write_number(mut b, 0)
+        write_number(mut b, (p.made_w - p.w) / 2)
+        write_number(mut b, 0)
+        write_number(mut b, (p.made_h - p.h) / 2)
+    }
+    // More about the picture: the shape of a dot, nothing about edges, the colours, and nothing about where they lie.
+    write_bits(mut b, 1, 1)
+    write_bits(mut b, 1, 1)
+    if p.dot_w == p.dot_h { write_bits(mut b, 1, 8) } else { write_bits(mut b, 255, 8); write_bits(mut b, p.dot_w, 16); write_bits(mut b, p.dot_h, 16) }
+    write_bits(mut b, 0, 1)
+    write_tone(mut b, p.tone)
+    write_bits(mut b, 0, 1)
+    // Two halves for each picture. The rate is only a hint.
+    write_bits(mut b, 1, 1)
+    write_bits(mut b, 1, 32)
+    write_bits(mut b, p.rate * 2, 32)
+    write_bits(mut b, 0, 1 + 1 + 1 + 1)
+    // No picture waits for another one, so decoders can show each at once.
+    write_bits(mut b, 3, 2)
+    for v in [0u64, 0, 15, 15, 0, 1] { write_number(mut b, v) }
+    let all = whole(move b)
+
+    let b = Bits { d: [] }
+    write_bits(mut b, 0x68, 8)
+    write_number(mut b, 0)
+    write_number(mut b, 0)
+    // Bits are packed the better way. No groups of blocks, one picture to be made from, and no weights.
+    write_bits(mut b, 2, 2)
+    for _ in 0..3 { write_number(mut b, 0) }
+    write_bits(mut b, 0, 3)
+    for _ in 0..3 { write_number(mut b, 0) }
+    write_bits(mut b, 0, 3)
+    if p.high { write_bits(mut b, 2, 2); write_number(mut b, 0) }
+    for x in whole(move b) { all.push(x) }
+    all
+}
+
+/// The header for one picture. `turn` counts from the last keyframe, and `keys` counts those.
+priv fn h264_picture_header(key: bool, turn: u64, keys: u64) -> Headed {
+    let b = Bits { d: [] }
+    write_bits(mut b, if key { 0x65 } else { 0x21 }, 8)
+    write_number(mut b, 0)
+    // All of the picture is of this kind.
+    write_number(mut b, if key { 7 } else { 5 })
+    write_number(mut b, 0)
+    write_bits(mut b, turn % (1 << H264_COUNT), H264_COUNT)
+    if key {
+        // Two keyframes in a row have another number. All that was there can still be shown.
+        write_number(mut b, keys % 2)
+        write_bits(mut b, 0, 2)
+    } else {
+        // As many to be made from as usual, in the usual order. The oldest is forgotten. And the usual odds.
+        write_bits(mut b, 0, 1 + 1 + 1)
+        write_number(mut b, 0)
+    }
+    write_number(mut b, 0)
+    open_ended(move b)
+}
+
+// HEVC.
+
+/// The lowest level whose limits aren't passed, as HEVC numbers them, or 255 for "no limits".
+priv fn hevc_level(w: u64, h: u64, rate: u64, bitrate: u64) -> u64 {
+    // The most dots in a picture, dots a second, and thousands of bits a second.
+    let all: [(u64, u64, u64, u64); 13] = [
+        (30, 36864, 552960, 128), (60, 122880, 3686400, 1500), (63, 245760, 7372800, 3000), (90, 552960, 16588800, 6000), (93, 983040, 33177600, 10000),
+        (120, 2228224, 66846720, 12000), (123, 2228224, 133693440, 20000), (150, 8912896, 267386880, 25000), (153, 8912896, 534773760, 40000),
+        (156, 8912896, 1069547520, 60000), (180, 35651584, 1069547520, 60000), (183, 35651584, 2139095040, 120000), (186, 35651584, 4278190080, 240000),
+    ]
+    for l in all {
+        let (level, dots, a_second, kbits) = l
+        if w * h <= dots && w * w <= dots * 8 && h * h <= dots * 8 && w * h * rate <= a_second && bitrate <= kbits * 1000 { return level }
+    }
+    255
+}
+
+/// How many bits the order of a picture has. It begins with 0 at each keyframe.
+priv const HEVC_COUNT: u64 = 12
+
+/// What kind of HEVC it is, which two of the headers say: "Main", with whole pictures, 8 bits, and 4:2:0.
+priv fn write_hevc_kind(mut b: Bits, level: u64) {
+    // Without limits, it has to be the higher one of two tiers.
+    write_bits(mut b, 0, 2)
+    write_flag(mut b, level == 255)
+    write_bits(mut b, 1, 5)
+    write_bits(mut b, 0x60000000, 32)
+    write_bits(mut b, 0b1011, 4)
+    write_bits(mut b, 0, 44)
+    write_bits(mut b, level, 8)
+}
+
+/// A header's first two bytes.
+priv fn begin_hevc(kind: u64) -> Bits {
+    let b = Bits { d: [] }
+    write_bits(mut b, kind << 9 | 1, 16)
+    b
+}
+
+/// How many pictures decoders keep, and that none waits for others.
+priv fn write_hevc_waits(mut b: Bits) {
+    write_bits(mut b, 0, 1)
+    for v in [1u64, 0, 0] { write_number(mut b, v) }
+}
+
+/// The headers for all pictures. They're 4:2:0 with 8 bits, and only use the one before.
+priv fn hevc_series_headers(p: H26Plan) -> Vec<u8> {
+    let b = begin_hevc(32)
+    // One layer, and nothing in it to be left out.
+    write_bits(mut b, 0b0000_11_000000_000_1, 16)
+    write_bits(mut b, 0xffff, 16)
+    write_hevc_kind(mut b, p.level)
+    write_hevc_waits(mut b)
+    write_bits(mut b, 0, 6)
+    write_number(mut b, 0)
+    // The rate is only a hint.
+    write_bits(mut b, 1, 1)
+    write_bits(mut b, 1, 32)
+    write_bits(mut b, p.rate, 32)
+    write_bits(mut b, 0, 1)
+    write_number(mut b, 0)
+    write_bits(mut b, 0, 1)
+    let all = whole(move b)
+
+    let b = begin_hevc(33)
+    write_bits(mut b, 1, 4 + 3 + 1)
+    write_hevc_kind(mut b, p.level)
+    write_number(mut b, 0)
+    write_number(mut b, 1)
+    write_number(mut b, p.made_w)
+    write_number(mut b, p.made_h)
+    let cut = p.made_w != p.w || p.made_h != p.h
+    write_flag(mut b, cut)
+    if cut {
+        write_number(mut b, 0)
+        write_number(mut b, (p.made_w - p.w) / 2)
+        write_number(mut b, 0)
+        write_number(mut b, (p.made_h - p.h) / 2)
+    }
+    write_number(mut b, 0)
+    write_number(mut b, 0)
+    write_number(mut b, HEVC_COUNT - 4)
+    write_hevc_waits(mut b)
+    for v in [p.least_block - 3, p.most_block - p.least_block, p.least_turned - 2, p.most_turned - p.least_turned, p.deep_inter, p.deep_intra] { write_number(mut b, v) }
+    // No tables. And no dots as they are.
+    write_bits(mut b, 0, 1)
+    write_flag(mut b, p.uneven)
+    write_flag(mut b, p.softer)
+    write_bits(mut b, 0, 1)
+    // Each picture says itself what it's made from.
+    write_number(mut b, 0)
+    write_bits(mut b, 0, 1)
+    write_flag(mut b, p.recalls)
+    write_bits(mut b, 0, 1)
+    // More about the picture: square dots, nothing about edges, the colours, and nothing about where they lie, or halves.
+    write_bits(mut b, 1, 1)
+    write_bits(mut b, 1, 1)
+    write_bits(mut b, 1, 8)
+    write_bits(mut b, 0, 1)
+    write_tone(mut b, p.tone)
+    write_bits(mut b, 0, 1 + 1 + 1 + 1 + 1)
+    write_bits(mut b, 1, 1)
+    write_bits(mut b, 1, 32)
+    write_bits(mut b, p.rate, 32)
+    write_bits(mut b, 0, 1 + 1)
+    write_bits(mut b, 0b1011, 4)
+    for v in [0u64, 0, 0, 15, 15] { write_number(mut b, v) }
+    write_bits(mut b, 0, 1)
+    for x in whole(move b) { all.push(x) }
+
+    let b = begin_hevc(34)
+    write_number(mut b, 0)
+    write_number(mut b, 0)
+    // Nothing depends on others, nothing more is said, no signs are hidden, and the odds are the usual ones.
+    write_bits(mut b, 0, 1 + 1 + 3 + 1 + 1)
+    for _ in 0..3 { write_number(mut b, 0) }
+    write_bits(mut b, 0, 1)
+    write_flag(mut b, p.skips)
+    write_flag(mut b, p.varies)
+    if p.varies { write_number(mut b, p.most_block - p.least_block) }
+    write_number(mut b, 0)
+    write_number(mut b, 0)
+    // No weights, all is transformed, and no tiles or rows at once.
+    write_bits(mut b, 0, 1 + 1 + 1 + 1 + 1 + 1)
+    write_bits(mut b, 1, 1)
+    write_bits(mut b, 0, 1 + 1 + 1)
+    write_number(mut b, 0)
+    write_bits(mut b, 0, 1 + 1)
+    for x in whole(move b) { all.push(x) }
+    all
+}
+
+/// The header for one picture. `turn` counts from the last keyframe.
+priv fn hevc_picture_header(p: H26Plan, key: bool, turn: u64) -> Headed {
+    let b = begin_hevc(if key { 19 } else { 1 })
+    // It's the first piece. After a keyframe, all that was there can still be shown.
+    write_bits(mut b, 1, 1)
+    if key { write_bits(mut b, 0, 1) }
+    write_number(mut b, 0)
+    write_number(mut b, if key { 2 } else if p.twice { 0 } else { 1 })
+    if !key {
+        write_bits(mut b, turn % (1 << HEVC_COUNT), HEVC_COUNT)
+        // Only the one before is still needed, and that's the one it's made from.
+        write_bits(mut b, 0, 1)
+        write_number(mut b, 1)
+        write_number(mut b, 0)
+        write_number(mut b, 0)
+        write_bits(mut b, 1, 1)
+        if p.recalls { write_bits(mut b, 1, 1) }
+    }
+    if p.softer { write_bits(mut b, 3, 2) }
+    if !key {
+        write_bits(mut b, 0, 1)
+        if p.twice { write_bits(mut b, 0, 1) }
+        if p.recalls && p.twice { write_bits(mut b, 1, 1) }
+        write_number(mut b, 0)
+    }
+    write_number(mut b, 0)
+    // Edges between pieces aren't smoothed. There's only one.
+    write_bits(mut b, 0, 1)
+    open_ended(move b)
+}

@@ -5,13 +5,16 @@
    here once more, apart from those in the package. With -DREAL and a folder with libva's headers, the compiler checks them.
 
    It keeps the headers that it's given, changes in them what the real drivers change, and puts made-up data behind them for a picture.
-   Decoders show something odd for that, but all have to show the same.
+   Decoders show something odd for that, but all have to show the same. For H.264 and HEVC, what's behind them is from pictures that
+   x264 and x265 made, in the folder VAFAKE_CODED: coded.py puts it there. If a header isn't right, those can't be decoded. All that was
+   told goes to the file, for check.py to compare with what FFmpeg reads in the headers.
 
    Decoding isn't really done. What's said of each picture goes to the file, for check.py to compare with what FFmpeg reads in the same
    film, and the picture gets a pattern that says which one it is. Whatever a real driver might not forgive goes to the file in
    VAFAKE_LOG as "MISUSE", and so does what's left over at the end.
 
-   VAFAKE says what's different, as words: "nodriver", "noav1", "nochange" (it can't change colours), "small" (nothing over 1000 dots),
+   VAFAKE says what's different, as words: "nodriver", "noav1", "noh26" (neither H.264 nor HEVC), "main" (only the
+   lesser kind of H.264), "old" (it says nothing of how it makes HEVC), "nochange" (it can't change colours), "small" (nothing over 1000 dots),
    "intel" (it only changes some places in the headers, as Intel's driver does; else it makes them anew for squares of 64 by 16, as
    AMD's cards of 2022 do), "less" (it encodes with less of the chip), "cbr" (only with the same bitrate), "timed" (it begins each
    picture with its mark), "parts" (the data comes in parts), "refuses" (the 25th picture isn't taken), "broken" (the 25th picture can't
@@ -35,6 +38,8 @@ OUT void *vaGetDisplayDRM(int file) { return vafake_display(file); }
 #include <va/va.h>
 #include <va/va_drmcommon.h>
 #include <va/va_enc_av1.h>
+#include <va/va_enc_h264.h>
+#include <va/va_enc_hevc.h>
 #include <va/va_dec_av1.h>
 #include <va/va_dec_vp9.h>
 #include <va/va_vpp.h>
@@ -43,6 +48,10 @@ OUT void *vaGetDisplayDRM(int file) { return vafake_display(file); }
 SIZE(VASurfaceAttrib, 24); SIZE(VADRMPRIMESurfaceDescriptor, 312); SIZE(VAImage, 120); SIZE(VAProcPipelineParameterBuffer, 224); SIZE(VACodedBufferSegment, 48);
 SIZE(VAEncPackedHeaderParameterBuffer, 28); SIZE(VAEncSequenceParameterBufferAV1, 88); SIZE(VAEncPictureParameterBufferAV1, 1032); SIZE(VAEncTileGroupBufferAV1, 20);
 SIZE(VAEncMiscParameterRateControl, 60); SIZE(VAEncMiscParameterFrameRate, 24); SIZE(VAEncMiscParameterHRD, 24);
+SIZE(VAEncSequenceParameterBufferH264, 1132); SIZE(VAEncPictureParameterBufferH264, 648); SIZE(VAEncSliceParameterBufferH264, 3140);
+SIZE(VAEncSequenceParameterBufferHEVC, 116); SIZE(VAEncPictureParameterBufferHEVC, 576); SIZE(VAEncSliceParameterBufferHEVC, 1076);
+AT(VAEncPictureParameterBufferH264, ReferenceFrames, 36); AT(VAEncPictureParameterBufferH264, coded_buf, 612); AT(VAEncSliceParameterBufferH264, RefPicList0, 36); AT(VAEncSliceParameterBufferH264, RefPicList1, 1188);
+AT(VAEncPictureParameterBufferHEVC, reference_frames, 28); AT(VAEncPictureParameterBufferHEVC, coded_buf, 448); AT(VAEncSliceParameterBufferHEVC, ref_pic_list0, 12); AT(VAEncSliceParameterBufferHEVC, ref_pic_list1, 432);
 SIZE(VADecPictureParameterBufferAV1, 1160); SIZE(VASliceParameterBufferAV1, 40); SIZE(VADecPictureParameterBufferVP9, 92); SIZE(VASliceParameterBufferVP9, 316); SIZE(VASegmentParameterVP9, 36);
 AT(VADecPictureParameterBufferAV1, ref_frame_map, 40); AT(VADecPictureParameterBufferVP9, reference_frames, 4); AT(VASliceParameterBufferAV1, tile_row, 12); AT(VASliceParameterBufferAV1, tg_end, 18);
 AT(VADRMPRIMESurfaceDescriptor, objects, 16); AT(VADRMPRIMESurfaceDescriptor, layers, 84); AT(VAImage, buf, 52); AT(VAImage, pitches, 68); AT(VAImage, offsets, 80);
@@ -100,9 +109,9 @@ OUT int vaTerminate(void *dpy) {
 OUT const char *vaErrorStr(int code) { return code == -1 ? "unknown libva error" : code == 1 ? "operation failed" : code == 12 ? "the requested VAProfile is not supported" : "invalid parameter"; }
 OUT const char *vaQueryVendorString(void *dpy) { if (check(dpy, __func__)) return ""; return is("intel") ? "Intel iHD driver for Intel(R) Gen Graphics - 26.2.3 ()" : "Mesa Gallium driver 26.1.0 for AMD Made Up (radeonsi, navi31, LLVM 22.1.0, DRM 3.64, 7.2.11)"; }
 
-/* What it can do: AV1, and changing pictures. The numbers are those of an RX 7900 XTX with Mesa 26.2.3, and of an Arrow Lake chip with
+/* What it can do: AV1, H.264, HEVC, and changing pictures. The numbers are those of an RX 7900 XTX with Mesa 26.2.3, and of an Arrow Lake chip with
    Intel's driver 26.2.4. */
-static int able(int kind, int way) { if (way == 1) return !is("nodecode") && (kind == 32 || kind == 19 || (kind == 21 && !is("no10"))); return kind == 32 && !is("noav1") ? way == (is("less") ? 8 : 6) : kind == -1 && !is("nochange") ? way == 10 : 0; }
+static int able(int kind, int way) { if (way == 1) return !is("nodecode") && (kind == 32 || kind == 19 || (kind == 21 && !is("no10"))); return (kind == 32 && !is("noav1")) || ((kind == 6 || kind == 17 || (kind == 7 && !is("main"))) && !is("noh26")) ? way == (is("less") ? 8 : 6) : kind == -1 && !is("nochange") ? way == 10 : 0; }
 OUT int vaMaxNumEntrypoints(void *dpy) { if (check(dpy, __func__)) return 0; return 10; }
 OUT int vaQueryConfigEntrypoints(void *dpy, int kind, int *list, int *n) { CHECK; *n = 0; for (int i = 1; i < 11; i++) if (able(kind, i)) list[(*n)++] = i; return *n ? 0 : 12; }
 OUT int vaGetConfigAttributes(void *dpy, int kind, int way, uint32_t *list, int n) {
@@ -110,10 +119,14 @@ OUT int vaGetConfigAttributes(void *dpy, int kind, int way, uint32_t *list, int 
     for (int i = 0; i < n; i++) switch (list[i * 2]) {
         case 0: if (way == 1) list[i * 2 + 1] = kind == 19 ? 1 : kind == 21 ? 0x100 : is("no10") ? 1 : 0x101; else list[i * 2 + 1] = is("intel") ? 0x220101 : 0x101; break;
         case 5: list[i * 2 + 1] = is("cbr") ? 2 | 16 : is("intel") ? 0x56 : 0x416; break;
-        case 10: list[i * 2 + 1] = 0x1b; break;
+        case 10: list[i * 2 + 1] = kind == 32 ? 0x1b : is("intel") ? 0x1f : 0xd; break;
         case 18: case 19: list[i * 2 + 1] = is("small") ? 1000 : list[i * 2] == 19 && !is("intel") ? 4352 : 8192; break;
         /* Sizes of a piece in 4 bytes with Intel's and in 2 with AMD's, those of a tile in 4, and which ways to transform. */
         case 54: list[i * 2 + 1] = is("intel") ? 0xffcf : 0xfc7; break;
+        /* Which tools it has for HEVC, how large its blocks are, and with Intel's that pictures are always made from two others. */
+        case 50: list[i * 2 + 1] = kind != 17 || is("old") ? 0x80000000u : is("intel") ? 0x1900464 | 2 << 22 : 0x20500050 | 1 << 12 | 1 << 18; break;
+        case 51: list[i * 2 + 1] = kind != 17 || is("old") ? 0x80000000u : is("intel") ? 0xcf | 2 << 10 | 2 << 14 : 0xcf; break;
+        case 39: list[i * 2 + 1] = kind == 17 && is("intel") ? 7 : 0x80000000u; break;
         default: list[i * 2 + 1] = 0x80000000u;
     }
     return 0;
@@ -125,9 +138,9 @@ OUT int vaCreateConfig(void *dpy, int kind, int way, uint32_t *list, int n, uint
         *out = add(CONFIG); Thing *t = &things[*out & 65535]; t->way = way; t->type = kind; t->format = list[1]; NOTE("decoder: %d with %d bits", kind, list[1] == 1 ? 8 : 10); return 0;
     }
     for (int i = 0; i < n; i++) switch (list[i * 2]) { case 0: format = list[i * 2 + 1]; break; case 5: rate = list[i * 2 + 1]; break; case 10: heads = list[i * 2 + 1]; break; default: MISUSE("a wish %u", list[i * 2]); }
-    if (kind == 32 && (format != 1 || heads != 3 || (rate != 2 && rate != 4) || (is("cbr") && rate != 2))) { MISUSE("settings %d %d %d", format, rate, heads); return 1; }
+    if (kind != -1 && (format != 1 || heads != (kind == 32 ? 3 : 5) || (rate != 2 && rate != 4) || (is("cbr") && rate != 2))) { MISUSE("settings %d %d %d", format, rate, heads); return 1; }
     if (kind == -1 && n) MISUSE("wishes for changing pictures");
-    *out = add(CONFIG); Thing *t = &things[*out & 65535]; t->way = way; if (kind == 32) NOTE("encoder: AV1, way %d, %s", way, rate == 2 ? "same bitrate" : "bitrate can change"); return 0;
+    *out = add(CONFIG); Thing *t = &things[*out & 65535]; t->way = way; t->type = kind; if (kind != -1) NOTE("encoder: %s, way %d, %s", kind == 32 ? "AV1" : kind == 17 ? "HEVC" : "H.264", way, rate == 2 ? "same bitrate" : "bitrate can change"); return 0;
 }
 OUT int vaDestroyConfig(void *dpy, uint32_t n) { CHECK; GET(t, CONFIG, n); drop(t); return 0; }
 
@@ -138,7 +151,7 @@ OUT int vaCreateSurfaces(void *dpy, unsigned format, unsigned w, unsigned h, uin
         char *a = wish + i * 24; if (U32(a, 4) != 2) MISUSE("a wish that isn't for setting");
         if (U32(a, 0) == 6 && U32(a, 8) == 1) memory = U32(a, 16); else if (U32(a, 0) == 7 && U32(a, 8) == 3) about = (char *)U64(a, 16); else MISUSE("a wish %u of kind %u", U32(a, 0), U32(a, 8));
     }
-    if (!about && ((format != 1 && format != 0x100) || w % 64 || h % 64 || wishes)) MISUSE("pictures of format %u, %u by %u", format, w, h);
+    if (!about && ((format != 1 && format != 0x100) || w % 8 || h % 8 || wishes)) MISUSE("pictures of format %u, %u by %u", format, w, h);
     if (about) {
         if (is("noshare")) return 1;
         if (memory != 0x40000000 || n != 1 || U32(about, 4) != w || U32(about, 8) != h || U32(about, 80) != 1 || !U32(about, 88) || U32(about, 88) > 4 || !U32(about, 12) || U32(about, 12) > U32(about, 88)) { MISUSE("a shared picture that isn't described well"); return 1; }
@@ -164,7 +177,7 @@ static struct { int w, h, pictures, since, ready, bits, rate; uint32_t slots[8];
 static struct { int pictures; } dec;
 OUT int vaCreateContext(void *dpy, uint32_t config, int w, int h, int flag, uint32_t *list, int n, uint32_t *out) {
     CHECK; GET(c, CONFIG, config); int way = c->way; if (way != 10 && flag != 1) MISUSE("flags %d", flag); if (way == 10 && is("nostart")) return -1;
-    if (w % 64 || h % 64) MISUSE("work on %d by %d", w, h);
+    if (way != 10 && (c->type == 7 || c->type == 6 ? w % 16 || h % 16 : c->type == 17 ? w % 8 || h % 8 : w % 64 || h % 64)) MISUSE("work on %d by %d", w, h);
     for (int i = 0; i < n; i++) if (!get(PICTURE, list[i], __func__)) return 6;
     *out = add(WORK); Thing *t = &things[*out & 65535]; t->way = way; t->w = w; t->h = h; t->type = c->type; t->format = c->format; if (way == 6 || way == 8) memset(&enc, 0, sizeof enc); return 0;
 }
@@ -220,7 +233,120 @@ static int resized(const uint8_t *d, int n, int w, int h, uint8_t *out) {
 #ifndef SEED
 #define SEED 1
 #endif
+/* What it was given to encode: a sum over it. */
+static uint32_t given(int w, int h, int n) {
+    Thing *in = &things[now.into & 65535]; uint32_t sum_in = 0; uint8_t *row = malloc(w * 4);
+    if (in->file) { /* As Intel's encoder can: red, green and blue, straight from someone else. */ if (!is("intel") || in->format != 0x20000) MISUSE("a shared picture that it can't encode"); if (w > in->w || h > in->h) MISUSE("a shared picture that's too small"); if (n % 8 == 0) for (int y = 0; y < h; y++) { if (pread(in->file, row, w * 4, in->offset + (off_t)y * in->pitch) != w * 4) { MISUSE("a shared picture is too short"); break; } sum_in = crc(sum_in, row, w * 4); } NOTE("straight: %d by %d", w, h); }
+    else { for (int y = 0; y < h; y++) sum_in = crc(sum_in, in->d + y * in->w, w); for (int y = 0; y < h / 2; y++) sum_in = crc(sum_in, in->d + (in->h + y) * in->w, w); }
+    free(row); return sum_in;
+}
+/* Gives back what it made, in parts, each with where the next one is. */
+static void hand_out(uint8_t *out, int len, Thing *to, uint32_t number, int n) {
+    int parts = is("parts") ? 3 : 1, done = 0; memset(to->d, 0, 48 * parts); if (to->n < (size_t)len) MISUSE("its place is too small");
+    for (int i = 0; i < parts; i++) { char *s = (char *)to->d + i * 48; int m = i + 1 < parts ? len / parts : len - done; U32(s, 0) = m; U32(s, 8) = is("broken") && n == 24 ? 0x8000 : 0; U64(s, 16) = (uint64_t)(to->d + 48 * parts + done); U64(s, 24) = i + 1 < parts ? (uint64_t)(s + 48) : 0; memcpy(to->d + 48 * parts + done, out + done, m); done += m; }
+    free(out); to->busy = 1; things[now.into & 65535].busy = number; enc.pictures++;
+}
+
+/* H.264 and HEVC. Numbers are so many zeros, a one, and as many bits. */
+static unsigned take(const uint8_t *d, int *at, int n) { unsigned v = bits(d, *at, n); *at += n; return v; }
+static unsigned take_number(const uint8_t *d, int *at) { int z = 0; while (!bit(d, (*at)++)) if (++z > 31) { MISUSE("a number that has no end"); return 0; } unsigned v = z ? bits(d, *at, z) : 0; *at += z; return (1u << z) - 1 + v; }
+static void put_number(Pen *p, unsigned v) { int n = most_bits(v + 1); put(p, 0, n - 1); put(p, v + 1, n); }
+static void put_signed(Pen *p, int v) { put_number(p, v > 0 ? v * 2 - 1 : -v * 2); }
+/* Without the 3 after two zeros, and with it and the mark in front. */
+static int plain(const uint8_t *d, int n, uint8_t *out) { int z = 0, k = 0; for (int i = 0; i < n; i++) { if (z >= 2 && d[i] == 3) { z = 0; continue; } z = d[i] ? 0 : z + 1; out[k++] = d[i]; } return k; }
+static int marked(const uint8_t *d, int n, uint8_t *out) { int z = 0, k = 4; memcpy(out, "\0\0\0\1", 4); for (int i = 0; i < n; i++) { if (z >= 2 && d[i] <= 3) { out[k++] = 3; z = 0; } z = d[i] ? 0 : z + 1; out[k++] = d[i]; } return k; }
+static char *hex(const void *from, size_t n) { static const char digits[] = "0123456789abcdef"; const uint8_t *d = from; char *s = malloc(n * 2 + 2); for (size_t i = 0; i < n; i++) { s[i * 2] = digits[d[i] >> 4]; s[i * 2 + 1] = digits[d[i] & 15]; } s[n * 2] = 0; if (!n) strcpy(s, "-"); return s; }
+/* HEVC's header for all pictures once more, as AMD's driver changes it: whole squares of 64 by 16, and its own way to divide what's transformed.
+   It says how large pictures are to be shown, too. */
+static int widened(const uint8_t *d, int n, int change, uint8_t *out, int *shown_w, int *shown_h) {
+    int at = 16 + 8 + 96; Pen p = {out, 0}; take_number(d, &at); take_number(d, &at); for (int i = 0; i < at; i++) put(&p, bit(d, i), 1);
+    int w = take_number(d, &at), h = take_number(d, &at), cut = take(d, &at, 1), side[4] = {0}; if (cut) for (int i = 0; i < 4; i++) side[i] = take_number(d, &at);
+    *shown_w = w - 2 * side[1]; *shown_h = h - 2 * side[3]; if (side[0] || side[2] || !change) { if (side[0] || side[2]) MISUSE("it's cut on the left or at the top"); memcpy(out, d, n); return n; }
+    int mw = (w + 63) / 64 * 64, mh = (h + 15) / 16 * 16; side[1] += (mw - w) / 2; side[3] += (mh - h) / 2;
+    put_number(&p, mw); put_number(&p, mh); cut = side[1] || side[3]; put(&p, cut, 1); if (cut) for (int i = 0; i < 4; i++) put_number(&p, side[i]);
+    int from = at; for (int i = 0; i < 3; i++) take_number(d, &at); take(d, &at, 1); for (int i = 0; i < 3 + 4; i++) take_number(d, &at); while (from < at) put(&p, bit(d, from++), 1);
+    if (take_number(d, &at) || take_number(d, &at)) MISUSE("it says how often to divide, though the driver didn't"); put_number(&p, 2); put_number(&p, 2);
+    int end = n * 8 - 1; while (!bit(d, end)) end--; while (at <= end) put(&p, bit(d, at++), 1); while (p.at % 8) put(&p, 0, 1); return p.at / 8;
+}
+/* A picture that x264 or x265 made: the first is a key, and `turn` counts from it. Each is a byte that says whether it's a key, how coarse it is,
+   whether edges are softened, and its size. */
+static uint8_t *coded(int hevc, int w, int h, int turn, int *n, int *coarse, int *soft) {
+    static struct { char name[64]; uint8_t *d; long n; } kept; char name[64], path[600]; const char *kind = !hevc ? is("main") ? "main" : "high" : is("intel") ? "intel" : is("old") ? "old" : "amd";
+    snprintf(name, sizeof name, "%s-%dx%d-%s.bin", hevc ? "hevc" : "h264", w, h, kind);
+    if (strcmp(name, kept.name)) {
+        const char *folder = getenv("VAFAKE_CODED"); snprintf(path, sizeof path, "%s/%s", folder ? folder : ".", name); FILE *f = fopen(path, "rb"); if (!f) { MISUSE("there's no %s", path); return NULL; }
+        free(kept.d); fseek(f, 0, SEEK_END); kept.n = ftell(f); rewind(f); kept.d = malloc(kept.n); if (fread(kept.d, 1, kept.n, f) != (size_t)kept.n) MISUSE("%s can't be read", path); fclose(f); strcpy(kept.name, name);
+    }
+    int all = 0; for (long at = 0; at < kept.n; at += 8 + U32(kept.d, at + 4)) all++; if (turn) turn = 1 + (turn - 1) % (all - 1);
+    long at = 0; while (turn--) at += 8 + U32(kept.d, at + 4); *n = U32(kept.d, at + 4); *coarse = kept.d[at + 1]; *soft = kept.d[at + 2]; return kept.d + at + 8;
+}
+static int encode26(Thing *work) {
+    int hevc = work->type == 17, n = enc.pictures, stage = 0, said = 0, wishes = 0, bits_now = 0, rate = 0, room = 0, all_bits = 0, one_bits = 0; Thing *seq = NULL, *pic = NULL, *piece = NULL, *all = NULL, *one = NULL;
+    for (int i = 0; i < now.n; i++) {
+        Thing *b = &things[now.list[i] & 65535]; char *d = (char *)b->d; int order = b->type == 22 ? 0 : b->type == 27 ? 1 : b->type == 23 ? 2 : b->type == 25 || b->type == 26 ? 3 : 4; if (order < stage) MISUSE("another order"); stage = order;
+        if ((b->type == 26) != !!said) MISUSE("a header without a description, or the other way round");
+        switch (b->type) {
+            case 22: seq = b; if (b->n != (hevc ? 116 : 1132)) MISUSE("size of what's said of all"); break;
+            case 23: pic = b; if (b->n != (hevc ? 576 : 648)) MISUSE("size of what's said of one"); break;
+            case 24: piece = b; if (b->n != (hevc ? 1076 : 3140)) MISUSE("size of a piece"); break;
+            case 25: said = U32(d, 0); if (b->n != 28 || (said != 1 && said != 3) || U8(d, 8) != 1) MISUSE("a header's description"); room = U32(d, 4); break;
+            case 26: if (b->n != (size_t)(room + 7) / 8) MISUSE("a header's size"); if (said == 1) { if (one) MISUSE("another order of headers"); all = b; all_bits = room; } else { one = b; one_bits = room; } said = 0; break;
+            case 27: wishes++; if (U32(d, 0) == 0) rate = U32(d, 4); else if (U32(d, 0) == 1) bits_now = (long)U32(d, 4) * U32(d, 8) / 100; else if (U32(d, 0) != 5 || !U32(d, 8)) MISUSE("a wish %u", U32(d, 0)); break;
+            default: MISUSE("a buffer of kind %d", b->type);
+        }
+    }
+    if (!pic || !piece || !one) { MISUSE("something is missing"); return 1; }
+    if (is("refuses") && n == 24) { enc.pictures++; return 1; }
+    char *p = (char *)pic->d, *s = (char *)piece->d; int fields = U32(p, hevc ? 508 : 628), key = fields & 1; if (key) enc.since = 0;
+    if (key != !!seq || key != !!all || (key && wishes != 3) || (n == 0 && !key) || (all_bits & 7)) MISUSE("a keyframe without all, or all without one");
+    if (wishes) { if (wishes != 3 || !bits_now || !rate) MISUSE("%d wishes", wishes); if (bits_now / 1000 != enc.bits / 1000) NOTE("bitrate %d from %d, %d a second", (bits_now + 500) / 1000, n, rate & 65535); enc.bits = bits_now; if (rate >> 16 != 1) MISUSE("a rate %x", rate); }
+    /* Only the one before is there to be made from. */
+    int step = hevc ? 28 : 36, many = hevc ? 15 : 16, lists = hevc ? 12 : 36, twice = hevc && is("intel"); uint32_t mine = U32(p, 0); if (!get(PICTURE, mine, __func__)) return 6;
+    if (!key && mine == enc.slots[0]) MISUSE("made from itself");
+    for (int i = 0; i < many; i++) { char *f = p + step + i * step; int is_one = !key && !i; if (U32(f, 0) != (is_one ? enc.slots[0] : NONE) || U32(f, 8) != (is_one ? hevc ? 16u : 8u : 1u)) MISUSE("picture %d to be made from", i); }
+    for (int l = 0; l < 2; l++) for (int i = 0; i < (hevc ? 15 : 32); i++) { char *f = s + lists + (l * (hevc ? 15 : 32) + i) * step; int is_one = !key && !i && (!l || twice); if (U32(f, 0) != (is_one ? enc.slots[0] : NONE) || (is_one && memcmp(f, p + step, step))) MISUSE("list %d, picture %d", l, i); }
+    enc.slots[0] = mine; int turn = enc.since++;
+    char *h1 = hex(seq ? seq->d : NULL, seq ? seq->n : 0), *h2 = hex(p, pic->n), *h3 = hex(s, piece->n), *h4 = hex(all ? all->d : NULL, all ? all->n : 0), *h5 = hex(one->d, one->n);
+    NOTE("said %d %d %s %s %s %s %s %d", work->type, turn, h1, h2, h3, h4, h5, one_bits); free(h1); free(h2); free(h3); free(h4); free(h5);
+
+    uint8_t *out = malloc(1 << 23), *flat = malloc(1 << 22); int len = 0, w = enc.w, h = enc.h;
+    if (all) {
+        /* Its parts. */
+        int from = 0, count = 0; while (from + 4 <= (int)all->n) {
+            int to = from + 4; if (U32(all->d, from) != 0x01000000) { MISUSE("a header without a mark"); break; } while (to < (int)all->n && !(to + 4 <= (int)all->n && U32(all->d, to) == 0x01000000)) to++;
+            int m = plain(all->d + from + 4, to - from - 4, flat), kind = hevc ? flat[0] >> 1 : flat[0] & 31; static const int kinds[2][3] = {{7, 8, 0}, {32, 33, 34}}; if (count > 2 || kind != kinds[hevc][count]) MISUSE("header %d is of kind %d", count, kind); count++;
+            if (kind == 33) { uint8_t *other = malloc(m + 64); m = widened(flat, m, !is("intel") && !is("old"), other, &w, &h); memcpy(flat, other, m); free(other); }
+            if (kind == 7) { char *q = (char *)seq->d; w = U16(q, 24) * 16 - (int)U32(q, 1076) * 2; h = U16(q, 26) * 16 - (int)U32(q, 1084) * 2; if (U16(q, 24) * 16 != work->w || U16(q, 26) * 16 != work->h) MISUSE("it's said to be larger or smaller"); }
+            len += marked(flat, m, out + len); from = to;
+        }
+        if (hevc && (U16(seq->d, 20) != work->w || U16(seq->d, 22) != work->h)) MISUSE("it's said to be larger or smaller"); enc.w = w; enc.h = h;
+    }
+    if (work->w - w > 15 || work->h - h > 15 || w > work->w || h > work->h) MISUSE("%d by %d in %d by %d", w, h, work->w, work->h);
+    uint32_t sum_in = given(w, h, n); NOTE("picture %d: %s, order %d, %08x", n, key ? "key" : "from others", turn, sum_in);
+    Thing *to = get(BUFFER, U32(p, hevc ? 448 : 612), __func__); if (!to) return 7; if (to->type != 21 || to->busy || to->open) MISUSE("its data has no place"); if (to->n < (size_t)w * h) MISUSE("its place is small");
+
+    /* The header of the picture once more, with how coarse it really is, and what's in it from another encoder. */
+    int mw = hevc && !is("intel") && !is("old") ? (work->w + 63) / 64 * 64 : work->w, mh = hevc && !is("old") && !is("intel") ? (work->h + 15) / 16 * 16 : work->h, size, coarse, soft; uint8_t *data = coded(hevc, mw, mh, turn, &size, &coarse, &soft); if (!data) return 1;
+    if (U32(one->d, 0) != 0x01000000) MISUSE("a picture's header without a mark"); int m = plain(one->d + 4, one->n - 4, flat), end = m * 8 - (int)(one->n * 8 - one_bits), at = 0; uint8_t *made = calloc(1, 64 + size); Pen pen = {made, 0};
+    if (!hevc) {
+        if (take(flat, &at, 8) != (key ? 0x65 : 0x21) || take_number(flat, &at) || take_number(flat, &at) != (key ? 7 : 5) || take_number(flat, &at)) MISUSE("the header of a picture");
+        if ((int)take(flat, &at, 8) != (turn & 255) || U16(p, 620) != (turn & 255)) MISUSE("a picture's number"); int id = key ? take_number(flat, &at) : 0; if (key && (id != U16(s, 14) || (n && id == enc.ready))) MISUSE("two keyframes with the same number"); if (key) enc.ready = id;
+        if (key ? take(flat, &at, 2) : take(flat, &at, 3) || take_number(flat, &at)) MISUSE("what a picture is made from"); for (int i = 0; i < at; i++) put(&pen, bit(flat, i), 1);
+        if (take_number(flat, &at) || at != end) MISUSE("the end of a picture's header, %d of %d", at, end); put_signed(&pen, coarse - 26); while (pen.at % 8) put(&pen, 1, 1);
+    } else {
+        int softer = !is("old"), recalls = is("intel");
+        if (take(flat, &at, 16) != (key ? 19 << 9 | 1 : 1 << 9 | 1) || !take(flat, &at, 1) || (key && take(flat, &at, 1)) || take_number(flat, &at) || (int)take_number(flat, &at) != (key ? 2 : !twice)) MISUSE("the header of a picture");
+        if (!key && ((int)take(flat, &at, 12) != (turn & 4095) || (int)U32(p, 4) != turn || take(flat, &at, 1) || take_number(flat, &at) != 1 || take_number(flat, &at) || take_number(flat, &at) || !take(flat, &at, 1) || (recalls && !take(flat, &at, 1)))) MISUSE("which picture is before it");
+        for (int i = 0; i < at; i++) put(&pen, bit(flat, i), 1);
+        if (softer) { if (take(flat, &at, 2) != 3) MISUSE("softer edges"); put(&pen, soft, 2); }
+        if (!key) { int from = at; if (take(flat, &at, 1) || (twice && take(flat, &at, 1)) || (recalls && twice && !take(flat, &at, 1)) || take_number(flat, &at)) MISUSE("how a picture is made"); while (from < at) put(&pen, bit(flat, from++), 1); }
+        if (take_number(flat, &at) || take(flat, &at, 1) || at != end) MISUSE("the end of a picture's header, %d of %d", at, end); put_signed(&pen, coarse - 26); put(&pen, 0, 1); put(&pen, 1, 1); while (pen.at % 8) put(&pen, 0, 1);
+    }
+    memcpy(made + pen.at / 8, data, size); len += marked(made, pen.at / 8 + size, out + len); free(made); free(flat);
+    hand_out(out, len, to, U32(p, hevc ? 448 : 612), n); return 0;
+}
 static int encode(Thing *work) {
+    if (work->type != 32) return encode26(work);
     char *seq = NULL, *pic = NULL, *piece = NULL; const uint8_t *all = NULL, *one = NULL; int all_n = 0, one_n = 0, said = 0, wishes = 0, bits_now = 0, room = 0, rate = 0, n = enc.pictures, stage = 0;
     for (int i = 0; i < now.n; i++) {
         Thing *b = &things[now.list[i] & 65535]; char *d = (char *)b->d; int order = b->type == 22 ? 0 : b->type == 27 ? 1 : b->type == 23 ? 2 : b->type == 25 || b->type == 26 ? 3 : 4; if (order < stage) MISUSE("another order"); stage = order;
@@ -266,11 +392,7 @@ static int encode(Thing *work) {
     if ((int)U32(pic, 952) != all_n + 1 || (int)U32(pic, 956) != one_n * 8 || !(U8(pic, 960) & 2) || U8(pic, 94) != 1 || U8(pic, 95) != 255 || U32(pic, 104) & 1) MISUSE("sizes of the header");
     int cols = (w + 63) / 64, rows = (h + 63) / 64, across = U8(pic, 260), down = U8(pic, 261), sum = 0; for (int i = 0; i < across; i++) sum += U16(pic, 264 + i * 2) + 1; if (sum != cols || !across || across > 64) MISUSE("tiles across");
     sum = 0; for (int i = 0; i < down; i++) sum += U16(pic, 390 + i * 2) + 1; if (sum != rows || !down || down > 64) MISUSE("tiles down"); if (U8(piece, 0) || U8(piece, 1) != across * down - 1) MISUSE("the piece");
-    /* What it was given. */
-    Thing *in = &things[now.into & 65535]; uint32_t sum_in = 0; uint8_t *row = malloc(w * 4);
-    if (in->file) { /* As Intel's encoder can: red, green and blue, straight from someone else. */ if (!is("intel") || in->format != 0x20000) MISUSE("a shared picture that it can't encode"); if (w > in->w || h > in->h) MISUSE("a shared picture that's too small"); if (n % 8 == 0) for (int y = 0; y < h; y++) { if (pread(in->file, row, w * 4, in->offset + (off_t)y * in->pitch) != w * 4) { MISUSE("a shared picture is too short"); break; } sum_in = crc(sum_in, row, w * 4); } NOTE("straight: %d by %d", w, h); }
-    else { for (int y = 0; y < h; y++) sum_in = crc(sum_in, in->d + y * in->w, w); for (int y = 0; y < h / 2; y++) sum_in = crc(sum_in, in->d + (in->h + y) * in->w, w); }
-    free(row);
+    uint32_t sum_in = given(w, h, n);
     NOTE("picture %d: %s, order %d, %08x", n, key ? "key" : "from others", order, sum_in);
 
     Thing *to = get(BUFFER, U32(pic, 8), __func__); if (!to) return 7; if (to->type != 21 || to->busy || to->open) MISUSE("its data has no place"); if (to->n < (size_t)w * h) MISUSE("its place is small");
@@ -284,10 +406,7 @@ static int encode(Thing *work) {
     int tiles = across * down, left = (tiles > 1) + (tiles - 1) * 4 + tiles * TILE; out[len++] = 34; { int v = left; while (v > 127) { out[len++] = (v & 127) | 128; v >>= 7; } out[len++] = v; }
     if (tiles > 1) out[len++] = 0;
     for (int t = 0; t < tiles; t++) { if (t + 1 < tiles) { U32(out, len) = TILE - 1; len += 4; } for (int i = 0; i < TILE; i++) { dice = dice * 1103515245 + 12345; out[len++] = i < noise ? dice >> 16 & 255 : key ? 0 : 255; } }
-    /* Its parts, each with where the next one is. */
-    int parts = is("parts") ? 3 : 1, done = 0; memset(to->d, 0, 48 * parts);
-    for (int i = 0; i < parts; i++) { char *s = (char *)to->d + i * 48; int m = i + 1 < parts ? len / parts : len - done; U32(s, 0) = m; U32(s, 8) = is("broken") && n == 24 ? 0x8000 : 0; U64(s, 16) = (uint64_t)(to->d + 48 * parts + done); U64(s, 24) = i + 1 < parts ? (uint64_t)(s + 48) : 0; memcpy(to->d + 48 * parts + done, out + done, m); done += m; }
-    free(out); to->busy = 1; in->busy = U32(pic, 8); enc.pictures++; return 0;
+    hand_out(out, len, to, U32(pic, 8), n); return 0;
 }
 /* Decoding. What was told goes to the file, along with which pictures it says that others are in: by number, from 1 on. With noise over it, what's
    shown has 100000 more. */

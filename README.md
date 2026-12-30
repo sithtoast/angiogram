@@ -1,6 +1,6 @@
 # Angiogram
 
-Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no FFmpeg in it, and the only C passes calls on to the video chip's driver on Linux, as Blood can't call what it only finds at run time. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or on Linux through NVIDIA's driver (NVDEC and NVENC), or through VA-API for AMD's and Intel's chips, which so far only do AV1 and VP9. Programs don't have to know which.
+Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no FFmpeg in it, and the only C passes calls on to the video chip's driver on Linux, as Blood can't call what it only finds at run time. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or on Linux through NVIDIA's driver (NVDEC and NVENC), or through VA-API for AMD's and Intel's chips, which so far only decode AV1 and VP9. Programs don't have to know which.
 
 | | On a Mac | On Linux with an NVIDIA chip | On Linux without one |
 |---|---|---|---|
@@ -14,7 +14,7 @@ Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and enc
 | Decoding VP9 | [The decoder here](#vp8-vp9-and-av1) | The chip, or the decoder here | [The chip](#amds-and-intels-chips), or the decoder here |
 | Decoding VP8 | The decoder here | The chip, or the decoder here | The decoder here |
 | Deinterlacing | Here | Here | Here |
-| Encoding H.264 and HEVC | The chip | The chip | Not possible |
+| Encoding H.264 and HEVC | The chip | The chip | With [a chip of AMD or Intel](#amds-and-intels-chips), if its driver offers it |
 | Encoding AV1 | Not possible | The chip | With [a chip of AMD or Intel](#amds-and-intels-chips) |
 
 It needs Blood 0.0.22, and one of these:
@@ -37,6 +37,7 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 | Encoding AV1 from the computer's memory, and a keyframe when asked for | Yes | Yes |
 | Another bitrate on the way | Yes, but it makes far less than asked for: about 360 kbit/s instead of 3000 with the test pictures | Yes. It takes about a second to get there |
 | Encoding pictures that are on the card | Yes, also a real screen of 3840 by 1080 with 10 bits | Yes, with 8 bits. No screen was on it |
+| Encoding H.264 and HEVC | Not yet, only with the made-up driver: Fedora's own driver doesn't offer it | Not yet, only with the made-up driver: Fedora's own driver doesn't offer it |
 | Decoding AV1 and VP9 | Not yet, only with the made-up driver | Not yet, only with the made-up driver |
 
 A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
@@ -144,9 +145,10 @@ while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 
 ### AMD's and Intel's chips
 
-On Linux, VA-API leads to both. `open_encoder` takes the first card that can encode AV1 when there's no NVIDIA chip, or the one in `card`.
+On Linux, VA-API leads to both. `open_encoder` takes the first card that can encode the kind of video you ask for when there's no NVIDIA chip, or the one in `card`.
 
-- AMD's cards of 2022 (the RX 7000 series) only make AV1 in steps of 64 by 16 dots. 1920 by 1080 becomes 1920 by 1082 there, and 1366 by 768 becomes 1408 by 768. The real size is also in the video, as what AV1 calls the render size, but many players don't look at it.
+- AV1, H.264 and HEVC can be encoded, as far as the driver offers them. `find_chips` says that for each card. Fedora leaves H.264 and HEVC out of its drivers. RPM Fusion has fuller ones: `mesa-va-drivers-freeworld` for AMD and `intel-media-driver` for Intel.
+- AMD's cards of 2022 (the RX 7000 series) only make AV1 in steps of 64 by 16 dots. 1920 by 1080 becomes 1920 by 1082 there, and 1366 by 768 becomes 1408 by 768. The real size is also in the video, as what AV1 calls the render size, but many players don't look at it. H.264 and HEVC always come out in the size you asked for.
 - With `live`, each packet comes right after its picture: `take` waits for it. Pictures are never put in another order.
 - Pictures that are on the card already, such as a screen, needn't be copied to the computer's memory. Linux shares them as DMA-BUFs:
 
@@ -159,7 +161,7 @@ while e.take()? is .Some(p) { send(p.data, p.key) }
 
 - `add_shared` is for once per picture: a screen goes round in a few. `drop_shared` forgets one. You can close the files after `add_shared`. Leave the picture as it is until its packet is there.
 - The card itself brings shared pictures into the colours of `Options`. They can have red, green and blue with 8 bits (`XR24`, `AR24`, `XB24`, `AB24`) or 10 (`XR30` and so on), or be `NV12` or `P010`. HDR isn't turned into plain colour.
-- Fedora builds Intel's driver without the part that changes colours. The encoder then gets shared pictures as they are, which only works with 8 bits of red, green and blue, and with `Hd`. Others fail at `push_shared`: use `push` for them, or Intel's full driver.
+- Fedora builds Intel's driver without the part that changes colours. The encoder then gets shared pictures as they are, which only works with 8 bits of red, green and blue, and with `Hd`. Others fail at `push_shared`: use `push` for them, or Intel's full driver. For HEVC, the chip then mixes the colours of `XR24` and `AR24` in the older way, that of `Sd`. The video says so, and players go by that.
 
 They also decode AV1 and VP9 with 4:2:0 and 8 or 10 bits, if the driver offers it. `open_either` is best for that: where the chip can't do a video, or stops doing it, the decoder here goes on from the last keyframe. Each packet is decoded when it's pushed, and its picture is copied to the computer's memory. Film grain is added by the chip.
 
@@ -246,7 +248,7 @@ while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
 - MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.
 - VC-1 of the Simple and Main Profile, which is WMV3 in `.wmv` files. VC-1 can also ask for a picture to be stretched, or for only a part of it to be shown. That's ignored.
 - Encode pictures that are on the graphics chip without copying them, but for AMD's and Intel's on Linux.
-- H.264, HEVC and the older kinds with AMD's or Intel's chips. Fedora's drivers don't offer to encode H.264 or HEVC, for either maker.
+- Decode H.264, HEVC and the older kinds with AMD's or Intel's chips.
 
 ## Licence
 

@@ -1,7 +1,7 @@
 /// Encoding with a chip of AMD or Intel, through VA-API. It's one of the makers that `encoder.blood` can hand pictures to.
 ///
-/// The chip only makes the pictures. What's said before them is written here (`av1_say.blood`), and the driver changes in it what
-/// it decides. Each picture is made from the one before, so none waits for others.
+/// The chip only makes the pictures. What's said before them is written here (`av1_say.blood` and `h26_say.blood`), and the driver
+/// changes in it what it decides. Each picture is made from the one before, so none waits for others.
 ///
 /// Pictures go round a few places on the card, as `Nv12`. Those from the computer's memory are copied there, and the card itself
 /// turns those that are on it already into that. Where a card can't, but its encoder takes them as they are, it gets them like that.
@@ -29,7 +29,10 @@ linear struct VaEncoder {
     last: u64,
     /// A picture in the computer's memory, if one was needed yet.
     image: Vec<u8>,
+    /// What's said of all pictures. The first is for AV1, and the second for the two others.
     plan: Av1Plan,
+    plan26: H26Plan,
+    keys: u64,
     /// The bitrate is said with each keyframe, and when it changes.
     told: bool,
     since_key: u64,
@@ -50,7 +53,7 @@ priv struct Under { at: i64 = 0, key: bool = false, picture: u32 = 0 }
 
 /// A picture of someone else's on the card.
 @derive(Copy)
-priv struct SharedPicture { number: u64, picture: u32, colours: u32, light: bool }
+priv struct SharedPicture { number: u64, picture: u32, name: u32, colours: u32, light: bool }
 
 priv const VA_PLACES: u64 = 4
 
@@ -85,11 +88,13 @@ priv fn va_lacks(l: VaLink, codec: Codec) -> Error needs { Va } {
 
 priv fn va_encoder_on(options: Options, card: u64) -> VaEncoder needs { Va } fails { Error } {
     let link = va_link(card)?
-    let level = av1_level(options.width, options.height, options.rate, options.bitrate)
-    let plan = Av1Plan { w: options.width, h: options.height, level, tone: if options.colors == .Hd { [1, 1, 1] } else { [6, 1, 6] } }
+    let (w, h, rate) = (options.width, options.height, options.rate)
+    let tone: [u64; 3] = if options.colors == .Hd { [1, 1, 1] } else { [6, 1, 6] }
+    let plan = Av1Plan { w, h, level: av1_level(w, h, rate, options.bitrate), tone }
+    let plan26 = H26Plan { w, h, made_w: w, made_h: h, rate, level: 0, tone, dot_w: options.dot_w, dot_h: options.dot_h }
     let e = VaEncoder {
         link, options, config: VA_NONE, work: VA_NONE, change_config: VA_NONE, change: VA_NONE, areas: 0, into: [], out: [], about: Vec.filled(VA_PLACES, Under {}), takes: 0, direct: false,
-        seen: [], last: 0, image: [], plan, told: false, since_key: 0, w: options.width, h: options.height, sent: 0, read: 0, ended: false, done: [], shared: [], next_shared: 1,
+        seen: [], last: 0, image: [], plan, plan26, keys: 0, told: false, since_key: 0, w: options.width, h: options.height, sent: 0, read: 0, ended: false, done: [], shared: [], next_shared: 1,
     }
     let failed: Option<Error> = try { e.set_up()?; .None } catch { Error { what, code } => .Some(Error { what, code }) }
     if failed is .Some(f) { e.close(); fail f }
@@ -98,9 +103,27 @@ priv fn va_encoder_on(options: Options, card: u64) -> VaEncoder needs { Va } fai
 
 fn VaEncoder.wrong(e: VaEncoder, what: str, code: i32) -> Error needs { Va } { va_wrong("the ${e.link.name()} $what", code) }
 
-/// How large pictures on the card are: whole squares of 64.
-fn VaEncoder.across(e: VaEncoder) -> u64 { (e.options.width + 63) / 64 * 64 }
-fn VaEncoder.down(e: VaEncoder) -> u64 { (e.options.height + 63) / 64 * 64 }
+/// How large pictures on the card are: whole squares of 64 for AV1, and else as large as they're made.
+fn VaEncoder.across(e: VaEncoder) -> u64 { if e.options.codec == .Av1 { (e.options.width + 63) / 64 * 64 } else { e.plan26.made_w } }
+fn VaEncoder.down(e: VaEncoder) -> u64 { if e.options.codec == .Av1 { (e.options.height + 63) / 64 * 64 } else { e.plan26.made_h } }
+
+/// Plans H.264 or HEVC, with what the card says of it.
+fn VaEncoder.plan_h26(mut e: VaEncoder, kind: i32, way: i32) needs { Va } {
+    let o = e.options
+    let block: u64 = 16
+    if o.codec == .Hevc {
+        e.plan26 = hevc_plan(e.plan26, e.link.about(kind, way, 50), e.link.about(kind, way, 51), e.link.about(kind, way, 39))
+        e.plan26.level = hevc_level(o.width, o.height, o.rate, o.bitrate)
+        block = 1 << e.plan26.least_block
+    } else {
+        e.plan26.high = kind == VA_H264_HIGH
+        e.plan26.level = h264_level(o.width, o.height, o.rate, o.bitrate, e.plan26.high)
+        // The shape of a dot has 16 bits for each.
+        while e.plan26.dot_w > 65535 || e.plan26.dot_h > 65535 { e.plan26.dot_w = (e.plan26.dot_w + 1) / 2; e.plan26.dot_h = (e.plan26.dot_h + 1) / 2 }
+    }
+    e.plan26.made_w = (o.width + block - 1) / block * block
+    e.plan26.made_h = (o.height + block - 1) / block * block
+}
 
 fn VaEncoder.set_up(mut e: VaEncoder) needs { Va } fails { Error } {
     if !(std.os.target() is .Linux) { return }
@@ -112,8 +135,10 @@ fn VaEncoder.set_up(mut e: VaEncoder) needs { Va } fails { Error } {
     let most_h = l.about(kind, way, 19) ?? 0
     if most_w > 0 && o.width > most_w.to_u64() || most_h > 0 && o.height > most_h.to_u64() { fail Error { what: "the ${l.name()} can't encode pictures of ${o.width} by ${o.height}" } }
     e.takes = l.about(kind, way, 0) ?? 0
+    let av1 = o.codec == .Av1
+    if !av1 { e.plan_h26(kind, way) }
     // What it says of AV1's headers. Mesa writes most of them anew, and Intel's driver only changes a few places.
-    if l.about(kind, way, 54) is .Some(v) {
+    if av1 && l.about(kind, way, 54) is .Some(v) {
         e.plan.tile_bytes = (v & 3).to_u64() + 1
         e.plan.size_bytes = ((v >> 2) & 3).to_u64() + 1
         e.plan.chooses = (v >> 4) & 4 != 0
@@ -122,9 +147,10 @@ fn VaEncoder.set_up(mut e: VaEncoder) needs { Va } fails { Error } {
     let ways = l.about(kind, way, 5) ?? 0
     let rate: u64 = if o.live && ways & 2 != 0 || ways & 4 == 0 { 2 } else { 4 }
     if ways & 6 == 0 { fail Error { what: "the ${l.name()} can't keep to a bitrate" } }
-    // The headers for all pictures and for each are written here.
-    if (l.about(kind, way, 10) ?? 0) & 3 != 3 { fail Error { what: "the driver of the ${l.name()} takes no headers" } }
-    let wishes = listed([0, 1, 5, rate.to_u32(), 10, 3])
+    // The headers for all pictures and for each are written here. Those for each are of another kind with AV1.
+    let heads: u32 = if av1 { 3 } else { 5 }
+    if (l.about(kind, way, 10) ?? 0) & heads != heads { fail Error { what: "the driver of the ${l.name()} takes no headers" } }
+    let wishes = listed([0, 1, 5, rate.to_u32(), 10, heads])
     let config: u32 = VA_NONE
     let made = Va.new_config(l.display, kind, way, wishes, 3, mut config)
     if made != 0 { fail e.wrong("didn't take the settings", made) }
@@ -155,6 +181,7 @@ fn VaEncoder.set_up(mut e: VaEncoder) needs { Va } fails { Error } {
 /// Hands over a picture, whose colours are `Nv12`.
 fn VaEncoder.push(mut e: VaEncoder, bright: [u8], colour: [u8], at: i64, key: bool) needs { Va } fails { Error } {
     let place = e.next_place()?
+    e.mixed_as(e.plan.tone[2])
     e.put(bright, colour, place)?
     e.encode(place, e.into[place], at, key)?
 }
@@ -167,14 +194,29 @@ fn VaEncoder.push_shared(mut e: VaEncoder, number: u64, at: i64, key: bool) need
     if e.change == VA_NONE && !e.direct {
         try { e.begin_changes()? } catch {
             Error { what, code } => {
-                // Some of Intel's drivers can't, but their encoder mixes red, green and blue itself: only in the way of HD, and only
-                // with 8 bits, as it makes a video with 10 out of pictures with 10.
+                // Some of Intel's drivers can't, but their encoder mixes red, green and blue itself, in its own way. That's only for
+                // 8 bits, as it makes a video with 10 out of pictures with 10.
                 if s.colours != 0x20000 || e.takes & s.colours == 0 || e.options.colors != .Hd { fail Error { what, code } }
                 e.direct = true
             }
         }
     }
-    if e.direct { e.encode(place, s.picture, at, key)? } else { e.turn_into(s, place)?; e.encode(place, e.into[place], at, key)? }
+    if e.direct {
+        // It's the way of HD, but for HEVC with blue first it's the older one.
+        e.mixed_as(if e.options.codec == .Hevc && (s.name == 0x58524742 || s.name == 0x41524742) { 6 } else { 1 })
+        e.encode(place, s.picture, at, key)?
+        return
+    }
+    e.mixed_as(e.plan.tone[2])
+    e.turn_into(s, place)?
+    e.encode(place, e.into[place], at, key)?
+}
+
+/// Says how the next picture's colours are mixed. If that's new, it needs the headers again, and so a keyframe.
+fn VaEncoder.mixed_as(mut e: VaEncoder, mix: u64) {
+    if e.options.codec == .Av1 || e.plan26.tone[2] == mix { return }
+    e.plan26.tone[2] = mix
+    e.since_key = std.u64.MAX
 }
 
 /// A place that's free. If all are taken, the oldest has to get out first.
@@ -300,7 +342,7 @@ fn VaEncoder.add_shared(mut e: VaEncoder, p: Shared) -> u64 needs { Va } fails {
     if made != 0 { fail e.wrong("can't use this shared picture", made) }
     let number = e.next_shared
     e.next_shared += 1
-    e.shared.push(SharedPicture { number, picture: get32(one, 0), colours, light })
+    e.shared.push(SharedPicture { number, picture: get32(one, 0), name, colours, light })
     number
 }
 
@@ -445,23 +487,18 @@ priv fn va_av1_picture(p: Av1Plan, said: Av1Said, key: bool, order: u64, from: u
 }
 
 /// A header, and what has to be said of it: its kind, how many bits it has, and that nothing has to be put in it.
-priv fn va_header(mut notes: Vec<(i32, Vec<u8>)>, what: u64, move d: Vec<u8>) {
+priv fn va_header(mut notes: Vec<(i32, Vec<u8>)>, what: u64, move d: Vec<u8>, bits: u64) {
     let about: Vec<u8> = Vec.filled(28, 0)
     set32(mut about, 0, what)
-    set32(mut about, 4, d.len() * 8)
+    set32(mut about, 4, bits)
     set8(mut about, 8, 1)
     notes.push((VA_HEADER_SIZE, move about))
     notes.push((VA_HEADER, move d))
 }
 
-/// Has the chip encode a picture, and put what comes out in a place.
-fn VaEncoder.encode(mut e: VaEncoder, place: u64, picture: u32, at: i64, key: bool) needs { Va } fails { Error } {
-    if !(std.os.target() is .Linux) { return }
+/// All that's told of one picture that becomes AV1. `since` counts from the last keyframe.
+fn VaEncoder.say_av1(e: VaEncoder, place: u64, slot: u64, since: u64, key: bool) -> Vec<(i32, Vec<u8>)> {
     let o = e.options
-    let key = key || e.sent == 0 || e.since_key >= o.key_seconds * o.rate
-    // A keyframe is the first of the two places again.
-    let slot: u64 = if key { 0 } else { 1 - e.last }
-    let since: u64 = if key { 0 } else { e.since_key }
     let order = since & 255
     let notes: Vec<(i32, Vec<u8>)> = []
     let before: u64 = 0
@@ -474,13 +511,50 @@ fn VaEncoder.encode(mut e: VaEncoder, place: u64, picture: u32, at: i64, key: bo
     if key || !e.told { for w in va_wishes(o) { notes.push((VA_WISH, w.clone())) } }
     let said = av1_picture_header(e.plan, key, order, 1 - slot, slot)
     notes.push((VA_PICTURE, va_av1_picture(e.plan, said, key, order, e.seen[1 - slot], e.seen[slot], slot, e.out[place], before)))
-    if key { va_header(mut notes, 1, move series) }
+    if key { va_header(mut notes, 1, move series, before * 8) }
     let Av1Said { d, .. } = move said
-    va_header(mut notes, 2, move d)
+    let bits = d.len() * 8
+    va_header(mut notes, 2, move d, bits)
     let t = tiles_for(o.width, o.height)
     let piece: Vec<u8> = Vec.filled(20, 0)
     set8(mut piece, 1, t.across * t.down - 1)
     notes.push((VA_PIECE, move piece))
+    notes
+}
+
+/// The same for H.264 and HEVC.
+fn VaEncoder.say_h26(e: VaEncoder, place: u64, slot: u64, since: u64, key: bool) -> Vec<(i32, Vec<u8>)> {
+    let o = e.options
+    let p = e.plan26
+    let hevc = o.codec == .Hevc
+    let notes: Vec<(i32, Vec<u8>)> = []
+    if key { notes.push((VA_SERIES, if hevc { va_hevc_series(o, p) } else { va_h264_series(o, p) })) }
+    if key || !e.told { for w in va_wishes(o) { notes.push((VA_WISH, w.clone())) } }
+    // The flags say that it's the one right before.
+    let from = Seen { picture: e.seen[1 - slot], turn: if key { 0 } else { since - 1 }, flags: if hevc { 16 } else { 8 } }
+    let to = Seen { picture: e.seen[slot], turn: since, flags: 0 }
+    notes.push((VA_PICTURE, if hevc { va_hevc_picture(p, key, from, to, e.out[place]) } else { va_h264_picture(p, key, from, to, e.out[place]) }))
+    if key {
+        let series = if hevc { hevc_series_headers(p) } else { h264_series_headers(p) }
+        let bits = series.len() * 8
+        va_header(mut notes, 1, move series, bits)
+    }
+    let Headed { d, bits } = if hevc { hevc_picture_header(p, key, since) } else { h264_picture_header(key, since, e.keys) }
+    va_header(mut notes, 3, move d, bits)
+    notes.push((VA_PIECE, if hevc { va_hevc_piece(p, key, from) } else { va_h264_piece(p, key, from, e.keys) }))
+    notes
+}
+
+/// Has the chip encode a picture, and put what comes out in a place.
+fn VaEncoder.encode(mut e: VaEncoder, place: u64, picture: u32, at: i64, key: bool) needs { Va } fails { Error } {
+    if !(std.os.target() is .Linux) { return }
+    let o = e.options
+    let key = key || e.sent == 0 || e.since_key >= o.key_seconds * o.rate
+    let av1 = o.codec == .Av1
+    // The two places take turns. With AV1, a keyframe is the first of them again.
+    let slot: u64 = if key && av1 { 0 } else { 1 - e.last }
+    let since: u64 = if key { 0 } else { e.since_key }
+    let notes = if av1 { e.say_av1(place, slot, since, key) } else { e.say_h26(place, slot, since, key) }
     // If this goes wrong, the next one can't be made from it.
     e.since_key = std.u64.MAX
     e.told = false
@@ -488,6 +562,7 @@ fn VaEncoder.encode(mut e: VaEncoder, place: u64, picture: u32, at: i64, key: bo
     e.told = true
     e.last = slot
     e.since_key = since + 1
+    if key { e.keys += 1 }
     e.about[place] = Under { at, key, picture }
     e.sent += 1
 }
@@ -518,6 +593,7 @@ fn VaEncoder.read_next(mut e: VaEncoder) -> Packet needs { Va } fails { Error } 
     }
     let _ = Va.close_note(l.display, e.out[place])
     if broken || data.is_empty() { e.since_key = std.u64.MAX; fail Error { what: "the ${l.name()} didn't make a picture" } }
+    if e.options.codec != .Av1 { return Packet { data: move data, at, decode_at: at, key, width: e.w, height: e.h } }
     // Each picture begins with a mark for its time, which drivers leave out.
     if (data.byte(0) >> 3) & 15 != 2 {
         let whole = std.bytes.Bytes.new()

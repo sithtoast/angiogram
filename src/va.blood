@@ -234,6 +234,10 @@ priv const VA_AV1: i32 = 32
 /// VP9 with 8 bits, and with 10.
 priv const VA_VP9: i32 = 19
 priv const VA_VP9_DEEP: i32 = 21
+/// H.264, of the kinds "Main" and "High", and HEVC of the kind "Main".
+priv const VA_H264: i32 = 6
+priv const VA_H264_HIGH: i32 = 7
+priv const VA_HEVC: i32 = 17
 /// To decode it.
 priv const VA_DECODE: i32 = 1
 /// To encode it, with more of the chip or less.
@@ -254,10 +258,10 @@ fn VaLink.can(l: VaLink, kind: i32, way: i32) -> bool needs { Va } {
     false
 }
 
-/// How the card encodes this kind of video, or `None`. So far that's only for AV1.
+/// How the card encodes this kind of video, or `None`.
 fn VaLink.encodes(l: VaLink, codec: Codec) -> Option<(i32, i32)> needs { Va } {
-    if codec != .Av1 { return .None }
-    for way in [VA_ENCODE, VA_ENCODE_LESS] { if l.can(VA_AV1, way) { return .Some((VA_AV1, way)) } }
+    let kinds: Vec<i32> = match codec { .Av1 => [VA_AV1], .Hevc => [VA_HEVC], .H264 => [VA_H264_HIGH, VA_H264], _ => [] }
+    for kind in kinds { for way in [VA_ENCODE, VA_ENCODE_LESS] { if l.can(kind, way) { return .Some((kind, way)) } } }
     .None
 }
 

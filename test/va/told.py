@@ -1,5 +1,6 @@
 """What a chip should be told about each picture of a film, going by what FFmpeg reads in its headers, and what the made-up driver was told."""
 import re, struct, subprocess
+import coded
 
 # How libva's headers lay out what's said of a picture: where each number is, and its size (B, b, H, h, I, i), or names and widths of bits.
 AV1 = {
@@ -23,6 +24,24 @@ for i in range(7): AV1[f"wmtype{i}"] = (732 + 56 * i, "I"); AV1[f"wmmat{i}"] = (
 VP9 = {"frame_width": (0, "H"), "frame_height": (2, "H"), "filter_level": (40, "B"), "sharpness_level": (41, "B"), "log2_tile_rows": (42, "B"), "log2_tile_columns": (43, "B"), "frame_header_length_in_bytes": (44, "B"),
        "first_partition_size": (46, "H"), "tree_probs": (48, "7B"), "pred_probs": (55, "3B"), "profile": (58, "B"), "bit_depth": (59, "B")}
 VP9_BITS = {36: "subsampling_x subsampling_y frame_type show_frame error_resilient_mode intra_only allow_high_precision_mv mcomp_filter_type:3 frame_parallel_decoding_mode reset_frame_context:2 refresh_frame_context frame_context_idx:2 segmentation_enabled segmentation_temporal_update segmentation_update_map last:3 last_bias golden:3 golden_bias alt:3 alt_bias lossless"}
+
+# The same for what's told of H.264 and HEVC to encode: of all pictures, of one, and of its only piece.
+H264 = [({"level_idc": (1, "B"), "intra_period": (4, "I"), "intra_idr_period": (8, "I"), "ip_period": (12, "I"), "bits_per_second": (16, "I"), "max_num_ref_frames": (20, "I"), "picture_width_in_mbs": (24, "H"), "picture_height_in_mbs": (26, "H"),
+          "bit_depth_luma_minus8": (32, "B"), "bit_depth_chroma_minus8": (33, "B"), "frame_cropping_flag": (1068, "B"), "frame_crop_left_offset": (1072, "I"), "frame_crop_right_offset": (1076, "I"), "frame_crop_top_offset": (1080, "I"), "frame_crop_bottom_offset": (1084, "I"),
+          "vui_parameters_present_flag": (1088, "B"), "aspect_ratio_idc": (1096, "B"), "sar_width": (1100, "I"), "sar_height": (1104, "I"), "num_units_in_tick": (1108, "I"), "time_scale": (1112, "I")},
+         {28: "chroma_format_idc:2 frame_mbs_only_flag mb_adaptive_frame_field_flag seq_scaling_matrix_present_flag direct_8x8_inference_flag log2_max_frame_num_minus4:4 pic_order_cnt_type:2 log2_max_pic_order_cnt_lsb_minus4:4 delta_pic_order_always_zero_flag",
+          1092: "aspect_ratio_info_present_flag timing_info_present_flag bitstream_restriction_flag log2_max_mv_length_horizontal:5 log2_max_mv_length_vertical:5 fixed_frame_rate_flag low_delay_hrd_flag motion_vectors_over_pic_boundaries_flag"}),
+        ({"pic_parameter_set_id": (616, "B"), "seq_parameter_set_id": (617, "B"), "last_picture": (618, "B"), "frame_num": (620, "H"), "pic_init_qp": (622, "B"), "num_ref_idx_l0_active_minus1": (623, "B"), "num_ref_idx_l1_active_minus1": (624, "B"), "chroma_qp_index_offset": (625, "b"), "second_chroma_qp_index_offset": (626, "b")},
+         {628: "idr_pic_flag reference_pic_flag:2 entropy_coding_mode_flag weighted_pred_flag weighted_bipred_idc:2 constrained_intra_pred_flag transform_8x8_mode_flag deblocking_filter_control_present_flag redundant_pic_cnt_present_flag pic_order_present_flag pic_scaling_matrix_present_flag"}),
+        ({"macroblock_address": (0, "I"), "num_macroblocks": (4, "I"), "macroblock_info": (8, "I"), "slice_type": (12, "B"), "pic_parameter_set_id": (13, "B"), "idr_pic_id": (14, "H"), "pic_order_cnt_lsb": (16, "H"), "direct_spatial_mv_pred_flag": (32, "B"), "num_ref_idx_active_override_flag": (33, "B"),
+          "cabac_init_idc": (3118, "B"), "slice_qp_delta": (3119, "b"), "disable_deblocking_filter_idc": (3120, "B")}, {})]
+HEVC = [({"general_profile_idc": (0, "B"), "general_level_idc": (1, "B"), "general_tier_flag": (2, "B"), "intra_period": (4, "I"), "intra_idr_period": (8, "I"), "ip_period": (12, "I"), "bits_per_second": (16, "I"), "pic_width_in_luma_samples": (20, "H"), "pic_height_in_luma_samples": (22, "H"),
+          "log2_min_luma_coding_block_size_minus3": (28, "B"), "log2_diff_max_min_luma_coding_block_size": (29, "B"), "log2_min_transform_block_size_minus2": (30, "B"), "log2_diff_max_min_transform_block_size": (31, "B"), "max_transform_hierarchy_depth_inter": (32, "B"), "max_transform_hierarchy_depth_intra": (33, "B"), "vui_parameters_present_flag": (52, "B")},
+         {24: "chroma_format_idc:2 separate_colour_plane_flag bit_depth_luma_minus8:3 bit_depth_chroma_minus8:3 scaling_list_enabled_flag strong_intra_smoothing_enabled_flag amp_enabled_flag sample_adaptive_offset_enabled_flag pcm_enabled_flag pcm_loop_filter_disabled_flag sps_temporal_mvp_enabled_flag"}),
+        ({"collocated_ref_pic_index": (452, "B"), "last_picture": (453, "B"), "pic_init_qp": (454, "B"), "diff_cu_qp_delta_depth": (455, "B"), "pps_cb_qp_offset": (456, "b"), "pps_cr_qp_offset": (457, "b"), "nal_unit_type": (505, "B")},
+         {508: "idr_pic_flag coding_type:3 reference_pic_flag dependent_slice_segments_enabled_flag sign_data_hiding_enabled_flag constrained_intra_pred_flag transform_skip_enabled_flag cu_qp_delta_enabled_flag weighted_pred_flag weighted_bipred_flag transquant_bypass_enabled_flag tiles_enabled_flag entropy_coding_sync_enabled_flag loop_filter_across_tiles_enabled_flag pps_loop_filter_across_slices_enabled_flag scaling_list_data_present_flag"}),
+        ({"slice_segment_address": (0, "I"), "num_ctu_in_slice": (4, "I"), "slice_type": (8, "B"), "slice_pic_parameter_set_id": (9, "B"), "num_ref_idx_l0_active_minus1": (10, "B"), "num_ref_idx_l1_active_minus1": (11, "B"), "max_num_merge_cand": (1034, "B"), "slice_qp_delta": (1035, "b")},
+         {1040: "last_slice_of_pic_flag dependent_slice_segment_flag colour_plane_id:2 slice_temporal_mvp_enabled_flag slice_sao_luma_flag slice_sao_chroma_flag num_ref_idx_active_override_flag mvd_l1_zero_flag cabac_init_flag slice_deblocking_filter_disabled_flag:2 slice_loop_filter_across_slices_enabled_flag collocated_from_l0_flag"})]
 
 def read(d, fields, bits):
     d = d + bytes(8); out = {}
@@ -210,3 +229,34 @@ def frames(path):
     while at < len(d):
         if d[at:at + 9] == b"YUV4MPEG2": end = d.index(b"\n", at); head = d[at:end].split(); w, h = int(head[1][1:]), int(head[2][1:]); at = end + 1
         at += 6; size = w * h + (w + 1) // 2 * ((h + 1) // 2) * 2; yield w, h, d[at:at + size]; at += size
+
+def compare26(log, film, codec, bitrate, changed):
+    """What's different between what the driver was told of H.264 or HEVC and what's in the headers, or nothing. The driver only changed those for all pictures if `changed`."""
+    told = [l.split() for l in log.splitlines() if l.startswith("said ")]; heads = [e for p in coded.traced(film, codec) for e in p]; ones = [e for e in heads if "slice_type" in e]; hevc = codec == "hevc"
+    if len(told) != len(ones): return f"{len(told)} pictures, not {len(ones)}"
+    def last(kind): return [e for e in heads if e["kind"] == kind][-1]
+    s, p = last("Sequence Parameter Set"), last("Picture Parameter Set"); tables = HEVC if hevc else H264; rate = s.get("vui_time_scale", s.get("time_scale", 0) // 2); order = 0
+    if (s.get("video_full_range_flag"), s.get("colour_primaries"), s.get("transfer_characteristics")) not in ((0, 1, 1), (0, 6, 1)): return f"other colours: {s}"
+    for i, (l, one) in enumerate(zip(told, ones)):
+        key = l[3] != "-"; d = [bytes.fromhex(x) if x != "-" else b"" for x in l[3:6]]; g = {**p, **one}
+        got = [read(x, *t) if x else {} for x, t in zip(d, tables)]; order = 0 if key else order + 1
+        common = {"intra_period": rate * 2, "intra_idr_period": rate * 2, "ip_period": 1, "bits_per_second": bitrate}
+        if hevc:
+            block = 1 << s["log2_min_luma_coding_block_size_minus3"] + 3 + s["log2_diff_max_min_luma_coding_block_size"]; w, h = struct.unpack_from("<HH", bytes.fromhex(told[0][3]), 20)
+            all = {"log2_min_transform_block_size_minus2": s["log2_min_luma_transform_block_size_minus2"], "log2_diff_max_min_transform_block_size": s["log2_diff_max_min_luma_transform_block_size"], "vui_parameters_present_flag": 0}
+            mine = {"collocated_ref_pic_index": 0 if s["sps_temporal_mvp_enabled_flag"] else 255, "pic_init_qp": 26 + p["init_qp_minus26"], "idr_pic_flag": int(key), "coding_type": 1 if key else 2, "reference_pic_flag": 1, "scaling_list_data_present_flag": 0, "loop_filter_across_tiles_enabled_flag": 0, "last_picture": 0}
+            piece = {"slice_segment_address": 0, "num_ctu_in_slice": -(-w // block) * -(-h // block), "num_ref_idx_l0_active_minus1": 0, "num_ref_idx_l1_active_minus1": 0, "max_num_merge_cand": 5 - g.get("five_minus_max_num_merge_cand", 0), "slice_qp_delta": 0, "last_slice_of_pic_flag": 1, "collocated_from_l0_flag": int(not key)}
+            piece.update({f"slice_sao_{n}_flag": s["sample_adaptive_offset_enabled_flag"] for n in ("luma", "chroma")})
+            if one.get("slice_pic_order_cnt_lsb", 0) != order: return f"picture {i} has order {one.get('slice_pic_order_cnt_lsb')}, not {order}"
+            skip = {"pic_width_in_luma_samples", "pic_height_in_luma_samples", "max_transform_hierarchy_depth_inter", "max_transform_hierarchy_depth_intra"} if changed else set()
+        else:
+            all = {"picture_width_in_mbs": s["pic_width_in_mbs_minus1"] + 1, "picture_height_in_mbs": s["pic_height_in_map_units_minus1"] + 1, "seq_scaling_matrix_present_flag": 0, "chroma_format_idc": s.get("chroma_format_idc", 1)}
+            mine = {"pic_init_qp": 26 + p["pic_init_qp_minus26"], "idr_pic_flag": int(key), "reference_pic_flag": 1, "num_ref_idx_l0_active_minus1": p["num_ref_idx_l0_default_active_minus1"], "num_ref_idx_l1_active_minus1": p["num_ref_idx_l1_default_active_minus1"], "pic_order_present_flag": p["bottom_field_pic_order_in_frame_present_flag"], "last_picture": 0}
+            piece = {"macroblock_address": 0, "num_macroblocks": all["picture_width_in_mbs"] * all["picture_height_in_mbs"], "macroblock_info": 0xffffffff, "slice_type": one["slice_type"] % 5, "slice_qp_delta": 0, "direct_spatial_mv_pred_flag": 1}
+            if one["frame_num"] != order % 256 or bool(one["nal_unit_type"] == 5) != key: return f"picture {i} has number {one['frame_num']}, not {order % 256}"
+            skip = set()
+        for what, want, have in ((common, {**all, **common}, got[0]), (0, mine, got[1]), (0, piece, got[2])):
+            for k, v in have.items():
+                x = want.get(k, s.get(k, 0) if what else g.get(k, 0))
+                if k not in skip and v != x: return f"picture {i}: {k} is {v}, not {x}"
+    return ""

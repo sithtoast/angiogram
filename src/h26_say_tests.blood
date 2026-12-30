@@ -1,0 +1,93 @@
+/// The headers that are written for H.264 and HEVC have to be what decoders read. `test/va/check.py` also puts real pictures behind them.
+namespace angiogram
+
+priv fn plan_of(w: u64, h: u64, block: u64) -> H26Plan {
+    H26Plan { w, h, made_w: (w + block - 1) / block * block, made_h: (h + block - 1) / block * block, rate: 60, level: 0, tone: [1, 1, 1] }
+}
+
+/// Where the parts are, behind their marks.
+priv fn between_marks(d: Vec<u8>) -> Vec<(u64, u64)> {
+    let from: Vec<u64> = []
+    for i in 0..d.len() - 3 { if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 0 && d[i + 3] == 1 { from.push(i + 4) } }
+    let out: Vec<(u64, u64)> = []
+    for i in 0..from.len() { out.push((from[i], if i + 1 < from.len() { from[i + 1] - 4 } else { d.len() })) }
+    out
+}
+
+test "our decoder reads the headers that are written for H.264" {
+    for size in [(1920u64, 1080u64), (1366, 768), (640, 360), (128, 64), (3840, 2160)] {
+        for high in [true, false] {
+            let (w, h) = size
+            let p = plan_of(w, h, 16)
+            p.high = high
+            p.level = h264_level(w, h, 60, 6000000, high)
+            p.dot_w = 32
+            p.dot_h = 27
+            let d = h264_series_headers(p)
+            let v = h264.decoder()
+            let parts = between_marks(d)
+            assert parts.len() == 2
+            for part in parts { let (from, to) = part; v.decode_part(d[from..to], 0) }
+            let .Some(l) = v.look() else { assert false; return }
+            assert (l.w, l.h, l.matrix, l.full) == (w, h, 1, false)
+            assert (l.wide, l.high) == (32, 27)
+        }
+    }
+}
+
+test "our decoder reads the headers that are written for HEVC" {
+    for size in [(1920u64, 1080u64), (1366, 768), (640, 360), (5120, 1440)] {
+        for all in [true, false] {
+            let (w, h) = size
+            let p = plan_of(w, h, if all { 8 } else { 16 })
+            p.level = hevc_level(w, h, 60, 6000000)
+            p.tone = [6, 1, 6]
+            if all { p.least_block = 3; p.most_block = 6; p.softer = true; p.recalls = true; p.skips = true; p.twice = true }
+            let d = hevc_series_headers(p)
+            let v = h265.decoder()
+            let parts = between_marks(d)
+            assert parts.len() == 3
+            provide { std.tasks.PoolTasks } { for part in parts { let (from, to) = part; v.decode_part(d[from..to], 0) } }
+            let .Some(l) = v.look() else { assert false; return }
+            assert (l.w, l.h, l.matrix, l.full || l.hdr) == (w, h, 6, false)
+        }
+    }
+}
+
+test "nothing in a header looks like a mark" {
+    assert marked([1, 0, 0, 0, 0, 1, 0, 0, 3, 0, 0, 4]) == [0u8, 0, 0, 1, 1, 0, 0, 3, 0, 0, 3, 1, 0, 0, 3, 3, 0, 0, 4]
+    // The number is 0 again after 256 pictures, and after 4096.
+    assert h264_picture_header(false, 256, 1).d == h264_picture_header(false, 0, 1).d
+    let p = plan_of(1920, 1080, 8)
+    assert hevc_picture_header(p, false, 4097).d == hevc_picture_header(p, false, 1).d
+    // Two keyframes in a row are told apart.
+    assert h264_picture_header(true, 0, 1).d != h264_picture_header(true, 0, 2).d
+    // A picture goes on right behind the last bit.
+    for turn in 0..300u64 {
+        let one = h264_picture_header(false, turn, 1)
+        assert one.bits <= one.d.len() * 8 && one.bits + 8 > one.d.len() * 8
+    }
+}
+
+test "levels are the lowest that are enough" {
+    assert h264_level(1920, 1080, 30, 6000000, true) == 40
+    assert h264_level(1920, 1080, 60, 6000000, true) == 42
+    assert h264_level(1280, 720, 30, 6000000, true) == 31
+    assert h264_level(1280, 720, 30, 15000000, false) == 32
+    assert h264_level(3840, 2160, 60, 20000000, true) == 52
+    assert h264_level(20000, 20000, 60, 20000000, true) == 62
+    assert hevc_level(1920, 1080, 30, 6000000) == 120
+    assert hevc_level(1920, 1080, 60, 20000000) == 123
+    assert hevc_level(3840, 2160, 60, 25000000) == 153
+    assert hevc_level(20000, 20000, 60, 20000000) == 255
+}
+
+test "HEVC is planned with what the card says" {
+    let p = plan_of(1920, 1080, 16)
+    let same = hevc_plan(p, .None, .None, .None)
+    assert (same.least_block, same.most_block, same.varies, same.softer || same.twice) == (4, 5, true, false)
+    let intel = hevc_plan(p, .Some(0x1900464), .Some(0xcf | 2 << 10 | 2 << 14), .Some(7))
+    assert (intel.least_block, intel.most_block, intel.least_turned, intel.most_turned) == (3, 6, 2, 5)
+    assert (intel.deep_inter, intel.deep_intra) == (2, 2)
+    assert intel.uneven && intel.softer && intel.recalls && intel.skips && intel.varies && intel.twice
+}
