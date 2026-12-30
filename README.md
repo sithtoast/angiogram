@@ -237,7 +237,7 @@ while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
 - MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.
 - VC-1 of the Simple and Main Profile, which is WMV3 in `.wmv` files. VC-1 can also ask for a picture to be stretched, or for only a part of it to be shown. That's ignored.
 - Encode pictures that are on the graphics chip without copying them, but for AMD's and Intel's on Linux.
-- Decode, or encode H.264 or HEVC, with AMD's or Intel's chips. Fedora's driver for AMD has neither for encoding.
+- Decode, or encode H.264 or HEVC, with AMD's or Intel's chips. Fedora's drivers don't offer those two for encoding, for either maker.
 
 ## Licence
 

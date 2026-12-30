@@ -92,19 +92,20 @@ OUT int vaTerminate(void *dpy) {
 OUT const char *vaErrorStr(int code) { return code == -1 ? "unknown libva error" : code == 1 ? "operation failed" : code == 12 ? "the requested VAProfile is not supported" : "invalid parameter"; }
 OUT const char *vaQueryVendorString(void *dpy) { if (check(dpy, __func__)) return ""; return is("intel") ? "Intel iHD driver for Intel(R) Gen Graphics - 26.2.3 ()" : "Mesa Gallium driver 26.1.0 for AMD Made Up (radeonsi, navi31, LLVM 22.1.0, DRM 3.64, 7.2.11)"; }
 
-/* What it can do: AV1, and changing pictures. */
+/* What it can do: AV1, and changing pictures. The numbers are those of an RX 7900 XTX with Mesa 26.2.3, and of an Arrow Lake chip with
+   Intel's driver 26.2.4. */
 static int able(int kind, int way) { return kind == 32 && !is("noav1") ? way == 1 || way == (is("less") ? 8 : 6) : kind == -1 && !is("nochange") ? way == 10 : 0; }
 OUT int vaMaxNumEntrypoints(void *dpy) { if (check(dpy, __func__)) return 0; return 10; }
 OUT int vaQueryConfigEntrypoints(void *dpy, int kind, int *list, int *n) { CHECK; *n = 0; for (int i = 1; i < 11; i++) if (able(kind, i)) list[(*n)++] = i; return *n ? 0 : 12; }
 OUT int vaGetConfigAttributes(void *dpy, int kind, int way, uint32_t *list, int n) {
     CHECK; if (!able(kind, way)) return 12;
     for (int i = 0; i < n; i++) switch (list[i * 2]) {
-        case 0: list[i * 2 + 1] = 1 | 256; break;
-        case 5: list[i * 2 + 1] = is("cbr") ? 2 | 16 : 2 | 4 | 16; break;
-        case 10: list[i * 2 + 1] = is("intel") ? 31 : 3; break;
-        case 18: case 19: list[i * 2 + 1] = is("small") ? 1000 : 8192; break;
-        /* Sizes of a piece in 4 bytes with Intel's and in 1 with AMD's, those of a tile in 4, and which ways to transform. */
-        case 54: list[i * 2 + 1] = is("intel") ? 3 | 3 << 2 | 4 << 4 : 3 | 0 << 2 | 6 << 4; break;
+        case 0: list[i * 2 + 1] = is("intel") ? 0x220101 : 0x101; break;
+        case 5: list[i * 2 + 1] = is("cbr") ? 2 | 16 : is("intel") ? 0x56 : 0x416; break;
+        case 10: list[i * 2 + 1] = 0x1b; break;
+        case 18: case 19: list[i * 2 + 1] = is("small") ? 1000 : list[i * 2] == 19 && !is("intel") ? 4352 : 8192; break;
+        /* Sizes of a piece in 4 bytes with Intel's and in 2 with AMD's, those of a tile in 4, and which ways to transform. */
+        case 54: list[i * 2 + 1] = is("intel") ? 0xffcf : 0xfc7; break;
         default: list[i * 2 + 1] = 0x80000000u;
     }
     return 0;
@@ -192,14 +193,14 @@ static int most_bits(int v) { int n = 1; while (v >> n) n++; return n; }
 
 /* The header for all pictures once more, with another size. */
 static int resized(const uint8_t *d, int n, int w, int h, uint8_t *out) {
-    int at = 16 + 3 + 1 + 1 + 1 + 1 + 5 + 12, level = bits(d, at, 5); at += 5 + (level > 7); int a = bits(d, at, 4) + 1, b = bits(d, at + 4, 4) + 1;
+    int wide = 1; while (d[wide] & 128) wide++; int at = 8 + wide * 8 + 3 + 1 + 1 + 1 + 1 + 5 + 12, level = bits(d, at, 5); at += 5 + (level > 7); int a = bits(d, at, 4) + 1, b = bits(d, at + 4, 4) + 1;
     int ow = bits(d, at + 8, a) + 1, oh = bits(d, at + 8 + a, b) + 1; if (ow != enc.w || oh != enc.h) MISUSE("the header says %d by %d", ow, oh);
     Pen p = {out, 0}; for (int i = 0; i < at; i++) put(&p, bit(d, i), 1);
     int x = most_bits(w - 1), y = most_bits(h - 1); put(&p, x - 1, 4); put(&p, y - 1, 4); put(&p, w - 1, x); put(&p, h - 1, y);
     int end = n * 8 - 1; while (!bit(d, end)) end--;
     for (int i = at + 8 + a + b; i < end; i++) put(&p, bit(d, i), 1);
     put(&p, 1, 1); while (p.at % 8) put(&p, 0, 1);
-    out[1] = p.at / 8 - 2; return p.at / 8;
+    int left = p.at / 8 - 1 - wide; for (int i = 0; i < wide; i++) { out[1 + i] = (left & 127) | (i + 1 < wide ? 128 : 0); left >>= 7; } return p.at / 8;
 }
 
 #define TILE 24000
@@ -243,7 +244,7 @@ static int encode(Thing *work) {
     for (int i = 0; i < 8; i++) if (refresh >> i & 1) enc.slots[i] = seen;
     enc.since++;
     /* Whether the header says the same. */
-    int size = 0; while (one[1 + size] & 128) size++; size++; int at = (1 + size) * 8, long_size = is("intel") ? 4 : 1;
+    int size = 0; while (one[1 + size] & 128) size++; size++; int at = (1 + size) * 8, long_size = is("intel") ? 4 : 2;
     if (one[0] != 26 || size != long_size) MISUSE("a header %x with a size in %d", one[0], size);
     if (bits(one, at, 1) || (int)bits(one, at + 1, 2) != type || !bits(one, at + 3, 1) || (int)bits(one, at + (key ? 6 : 7), 8) != order || (!key && (int)bits(one, at + 18, 8) != refresh)) MISUSE("the header says something else");
     if (!key) for (int i = 0; i < 7; i++) if ((int)bits(one, at + 27 + i * 3, 3) != U8(pic, 44 + i)) MISUSE("the header has other pictures");
