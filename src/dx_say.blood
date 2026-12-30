@@ -1,0 +1,303 @@
+/// Says what a picture is like the way Direct3D 11 wants it, from what `h264_chip.blood` and the others wrote down for VA-API.
+///
+/// The numbers for where things lie are those of Microsoft's `dxva.h`, where nothing is left free between two of them. What they mean is in
+/// its "DirectX Video Acceleration Specification" for each kind of video. The numbers of pictures are filled in already in what's handed over here.
+namespace angiogram
+
+/// The kinds of notes for a picture: about all of it, how finely its coefficients are stored, about its pieces, and the pieces themselves.
+priv const DX_CODED: u64 = 0
+priv const DX_SCALES: u64 = 4
+priv const DX_PIECES: u64 = 5
+priv const DX_DATA: u64 = 6
+
+/// No picture.
+priv const DX_NONE: u8 = 255
+
+priv fn get16(d: [u8], at: u64) -> u64 { d[at].to_u64() | d[at + 1].to_u64() << 8 }
+/// `n` bits of a number, from `at` on.
+priv fn cut_out(v: u32, at: u32, n: u32) -> u64 { (v >> at).to_u64() & (1u64 << n) - 1 }
+/// Which of the pictures it is, in one byte, or `DX_NONE`. `long` is for those that are kept for long.
+priv fn dx_which(d: [u8], at: u64, long: bool = false) -> u8 { let v = get32(d, at); if v == VA_NONE { DX_NONE } else { (v & 127).to_u8() | (if long { 128 } else { 0 }) } }
+
+/// About a picture in H.264: `DXVA_PicParams_H264`. `number` is another one for each picture.
+priv fn dx_h264(v: [u8], s: VaStep, number: u64) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(1040, 0)
+    let (film, style) = (get32(v, 620), get32(v, 632))
+    let still = true
+    for p in s.parts { if p.about[16] % 5 != 2 { still = false } }
+    set16(mut d, 0, get16(v, 612))
+    set16(mut d, 2, get16(v, 614))
+    d[4] = dx_which(v, 0)
+    // The film says how many pictures can be referred to, but one Radeon stops making pictures, without a word, in a film that has five of them.
+    // It doesn't with the most there can be, which is what Windows's own decoder nearly always says as well.
+    d[5] = 16
+    // Whole pictures only, whose squares come one after another.
+    set16(mut d, 6, cut_out(film, 0, 2) << 4 | cut_out(style, 10, 1) << 6 | cut_out(style, 6, 1) << 7 | cut_out(style, 1, 1) << 8 | cut_out(style, 2, 2) << 9 | 1 << 11 | cut_out(film, 4, 1) << 12
+        | cut_out(style, 4, 1) << 13 | cut_out(film, 7, 1) << 14 | (if still { 1u64 } else { 0 }) << 15)
+    // Which edition of the specification this keeps to.
+    set16(mut d, 10, 3)
+    set32(mut d, 12, number)
+    for i in 0..8u64 { d[32 + i] = v[12 + i] }
+    let used: u64 = 0
+    for i in 0..16u64 {
+        let from = 36 + i * 36
+        let long = get32(v, from + 8) & 16 != 0
+        d[16 + i] = dx_which(v, from, long)
+        if d[16 + i] == DX_NONE { continue }
+        for k in 0..8u64 { d[40 + i * 8 + k] = v[from + 12 + k] }
+        set16(mut d, 176 + i * 2, get16(v, from + 4))
+        used |= 3u64 << (i * 2).to_u32()
+    }
+    set32(mut d, 208, used)
+    d[168] = v[629]
+    d[169] = v[630]
+    d[170] = v[631]
+    // The rest is there as well.
+    d[171] = 1
+    d[172] = v[628]
+    for l in 0..2u64 { d[173 + l] = (std.num.max(s.more[l], 1) - 1).to_u8() }
+    set16(mut d, 214, get16(v, 636))
+    d[216] = cut_out(film, 8, 4).to_u8()
+    d[217] = cut_out(film, 12, 2).to_u8()
+    d[218] = cut_out(film, 14, 4).to_u8()
+    d[219] = cut_out(film, 18, 1).to_u8()
+    d[220] = cut_out(film, 6, 1).to_u8()
+    d[221] = cut_out(style, 0, 1).to_u8()
+    d[222] = cut_out(style, 7, 1).to_u8()
+    d[225] = cut_out(style, 8, 1).to_u8()
+    d[226] = cut_out(style, 9, 1).to_u8()
+    d
+}
+
+/// How finely coefficients are stored in H.264: the same as for VA-API, but not row by row.
+priv fn dx_h264_scales(v: [u8]) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(224, 0)
+    for l in 0..6u64 { for k in 0..16u64 { d[l * 16 + k] = v[l * 16 + angiogram.h264.ORDER_4X4[k].to_u64()] } }
+    for l in 0..2u64 { for k in 0..64u64 { d[96 + l * 64 + k] = v[96 + l * 64 + angiogram.h264.ORDER_8X8[k].to_u64()] } }
+    d
+}
+
+/// About a picture in HEVC: `DXVA_PicParams_HEVC`. `count` is another one for each picture.
+priv fn dx_hevc(v: [u8], s: VaStep, count: u64) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(232, 0)
+    let (film, style) = (get32(v, 452), get32(v, 556))
+    // Its size in the smallest squares.
+    for i in 0..2u64 { set16(mut d, i * 2, get16(v, 448 + i * 2) >> (v[461] + 3).to_u32()) }
+    set16(mut d, 4, cut_out(film, 0, 2) | v[457].to_u64() << 3 | v[458].to_u64() << 6 | v[560].to_u64() << 9)
+    d[6] = dx_which(v, 0)
+    d[7] = v[456]
+    for i in 0..4u64 { d[8 + i] = v[461 + i] }
+    d[12] = v[468]
+    d[13] = v[467]
+    for i in 0..4u64 { d[14 + i] = v[561 + i] }
+    d[18] = v[469]
+    let bits = get32(v, 568)
+    d[19] = if bits > 0 { s.more[0].to_u8() } else { 0 }
+    set16(mut d, 20, bits.to_u64())
+    set32(mut d, 24, cut_out(film, 4, 1) | cut_out(film, 6, 1) << 1 | cut_out(style, 7, 1) << 2 | cut_out(film, 3, 1) << 3 | v[459].to_u64() << 4 | v[460].to_u64() << 8 | v[465].to_u64() << 12
+        | v[466].to_u64() << 14 | cut_out(film, 18, 1) << 16 | cut_out(style, 1, 1) << 17 | cut_out(style, 2, 1) << 18 | cut_out(film, 7, 1) << 19 | cut_out(style, 5, 1) << 20
+        | cut_out(style, 4, 1) << 21 | v[567].to_u64() << 22 | cut_out(film, 8, 1) << 25 | cut_out(style, 3, 1) << 26)
+    // Tiles always come with their sizes, so they aren't said to be equally large.
+    set32(mut d, 28, cut_out(film, 9, 1) | cut_out(film, 5, 1) << 1 | cut_out(film, 10, 1) << 2 | cut_out(style, 6, 1) << 3 | cut_out(film, 11, 1) << 4 | cut_out(film, 12, 1) << 5
+        | cut_out(film, 13, 1) << 6 | cut_out(film, 14, 1) << 7 | cut_out(film, 15, 1) << 8 | cut_out(film, 17, 1) << 10 | cut_out(film, 16, 1) << 11 | cut_out(style, 8, 1) << 12
+        | cut_out(style, 9, 1) << 13 | cut_out(style, 0, 1) << 14 | cut_out(style, 10, 1) << 15 | cut_out(style, 11, 1) << 16 | cut_out(style, 12, 1) << 17 | cut_out(style, 13, 1) << 18)
+    d[32] = v[471]
+    d[33] = v[472]
+    d[34] = v[474]
+    d[35] = v[475]
+    for i in 0..19u64 { set16(mut d, 36 + i * 2, get16(v, 476 + i * 2)) }
+    for i in 0..21u64 { set16(mut d, 74 + i * 2, get16(v, 514 + i * 2)) }
+    d[116] = v[470]
+    d[117] = v[565]
+    d[118] = v[566]
+    d[119] = v[473]
+    for i in 0..4u64 { d[120 + i] = v[4 + i] }
+    // The ones before it, after it, and kept for long are told as places in the list.
+    for i in 0..24u64 { d[200 + i] = DX_NONE }
+    let many: [u64; 3] = [0; 3]
+    for i in 0..15u64 {
+        let from = 28 + i * 28
+        let what = get32(v, from + 8)
+        d[124 + i] = dx_which(v, from, what & 8 != 0)
+        if d[124 + i] == DX_NONE { continue }
+        for k in 0..4u64 { d[140 + i * 4 + k] = v[from + 4 + k] }
+        for g in 0..3u64 { if what & [16u32, 32, 64][g] != 0 && many[g] < 8 { d[200 + g * 8 + many[g]] = i.to_u8(); many[g] += 1 } }
+    }
+    set32(mut d, 228, count)
+    d
+}
+
+/// How finely coefficients are stored in HEVC: the same as for VA-API, but not row by row.
+priv fn dx_hevc_scales(v: [u8]) -> Vec<u8> {
+    let d: Vec<u8> = v[..1000].to_vec()
+    for l in 0..20u64 {
+        let (at, n, order) = if l < 6 { (l * 16, 16u64, 5u64) } else { (96 + (l - 6) * 64, 64u64, 21u64) }
+        for k in 0..n { let o = angiogram.h265.ORDERS[order + k].to_u64(); d[at + k] = v[at + o / 16 * (if n == 16 { 4 } else { 8 }) + o % 16] }
+    }
+    d
+}
+
+/// About a picture in VP9: `DXVA_PicParams_VP9`. `into` is where it goes, and `kept` are the eight that are kept, with their sizes.
+priv fn dx_vp9(v: [u8], s: VaStep, count: u64, into: u64, kept: [Option<(u64, u64, u64)>; 8]) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(208, 0)
+    let f = get32(v, 36)
+    d[0] = into.to_u8()
+    d[1] = v[58]
+    set16(mut d, 2, cut_out(f, 2, 3) | cut_out(f, 0, 2) << 3 | cut_out(f, 13, 1) << 6 | cut_out(f, 10, 1) << 7 | cut_out(f, 5, 1) << 8 | cut_out(f, 14, 2) << 9 | cut_out(f, 11, 2) << 11 | cut_out(f, 6, 1) << 13)
+    set32(mut d, 4, s.w)
+    set32(mut d, 8, s.h)
+    d[12] = (s.deep - 8).to_u8()
+    d[13] = d[12]
+    d[14] = cut_out(f, 7, 3).to_u8()
+    for i in 0..8u64 {
+        d[16 + i] = DX_NONE
+        let .Some(k) = kept[i] else { continue }
+        d[16 + i] = k.0.to_u8()
+        set32(mut d, 24 + i * 4, k.1)
+        set32(mut d, 56 + i * 4, k.2)
+    }
+    // It needs others unless it's a keyframe or says that it doesn't.
+    let alone = cut_out(f, 2, 1) == 0 || cut_out(f, 5, 1) == 1
+    for i in 0..3u64 {
+        let r = cut_out(f, 19 + 4 * i.to_u32(), 4)
+        d[88 + i] = if alone { DX_NONE } else { d[16 + (r & 7)] }
+        d[92 + i] = if alone { 0 } else { (r >> 3).to_u8() }
+    }
+    d[95] = v[40]
+    d[96] = v[41]
+    let m = s.more
+    d[97] = m[4].to_u8()
+    for i in 0..6u64 { set8(mut d, 98 + i, below(m[5 + i])) }
+    set16(mut d, 104, below(m[0]))
+    for i in 0..3u64 { set8(mut d, 106 + i, below(m[1 + i])) }
+    if cut_out(f, 16, 1) == 1 {
+        d[109] = (1 | cut_out(f, 18, 1) << 1 | cut_out(f, 17, 1) << 2 | m[11].to_u64() << 3).to_u8()
+        for i in 0..10u64 { d[110 + i] = v[48 + i] }
+        for i in 0..8u64 {
+            for k in 0..4u64 { set16(mut d, 120 + i * 8 + k * 2, below(m[12 + i * 5 + k])) }
+            d[184 + i] = m[16 + i * 5].to_u8()
+        }
+    }
+    d[192] = v[43]
+    d[193] = v[42]
+    set16(mut d, 194, v[44].to_u64())
+    set16(mut d, 196, get16(v, 46))
+    set32(mut d, 204, count)
+    d
+}
+
+/// Numbers below 0, as they're written.
+@overflow(wrap)
+priv fn below(v: i32) -> u64 { v.to_u32().to_u64() }
+
+/// About a picture in AV1: `DXVA_PicParams_AV1`. `into` and `kept` are the same as for VP9.
+priv fn dx_av1(v: [u8], s: VaStep, count: u64, into: u64, kept: [Option<(u64, u64, u64)>; 8]) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(912, 0)
+    let (film, told, modes, sorts) = (get32(v, 4), get32(v, 676), get32(v, 708), get32(v, 84))
+    set32(mut d, 0, s.w)
+    set32(mut d, 4, s.h)
+    set32(mut d, 8, s.most[0])
+    set32(mut d, 12, s.most[1])
+    d[16] = into.to_u8()
+    d[17] = v[680]
+    d[18] = s.deep.to_u8()
+    d[19] = v[0]
+    d[20] = v[416]
+    d[21] = v[417]
+    set16(mut d, 22, get16(v, 672))
+    for i in 0..v[416].to_u64() { set16(mut d, 24 + i * 2, get16(v, 418 + i * 2) + 1) }
+    for i in 0..v[417].to_u64() { set16(mut d, 152 + i * 2, get16(v, 544 + i * 2) + 1) }
+    // Which tools are used.
+    set32(mut d, 280, cut_out(film, 1, 1) | cut_out(film, 3, 1) << 1 | cut_out(film, 4, 1) << 2 | cut_out(film, 5, 1) << 3 | cut_out(told, 15, 1) << 4 | cut_out(film, 6, 1) << 5 | cut_out(film, 8, 1) << 6
+        | cut_out(told, 6, 1) << 7 | cut_out(told, 7, 1) << 8 | cut_out(film, 9, 1) << 9 | s.more[1].to_u64() << 10 | cut_out(film, 15, 1) << 11 | cut_out(told, 8, 1) << 12 | cut_out(told, 10, 1) << 13
+        | cut_out(told, 11, 1) << 14 | cut_out(film, 2, 1) << 15 | cut_out(told, 13, 1) << 16 | cut_out(told, 5, 1) << 17 | cut_out(modes, 9, 1) << 18 | cut_out(modes, 11, 1) << 19
+        | cut_out(modes, 10, 1) << 20 | cut_out(told, 9, 1) << 21 | cut_out(modes, 7, 2) << 22 | cut_out(told, 12, 1) << 24 | s.more[0].to_u64() << 25 | 1 << 26)
+    d[284] = (cut_out(told, 0, 4) | cut_out(film, 12, 2) << 4 | cut_out(film, 10, 1) << 6).to_u8()
+    d[285] = v[79]
+    d[286] = v[80]
+    d[287] = if cut_out(film, 7, 1) == 1 { v[1] + 1 } else { 0 }
+    for i in 0..8u64 { d[540 + i] = match kept[i] { .Some(k) => k.0.to_u8(), .None => DX_NONE } }
+    // Those that aren't made from any, which are the sorts 0 and 2, have none.
+    let alone = cut_out(told, 0, 1) == 0
+    for i in 0..7u64 {
+        let (to, from) = (288 + i * 36, 732 + i * 56)
+        d[to + 33] = DX_NONE
+        for k in 0..24u64 { d[to + 8 + k] = v[from + 4 + k] }
+        d[to + 32] = v[from + 36] | (v[from] & 3) << 1
+        let which = (v[72 + i] & 7).to_u64()
+        let .Some(k) = kept[which] else { continue }
+        if alone { continue }
+        set32(mut d, to, k.1)
+        set32(mut d, to + 4, k.2)
+        d[to + 33] = which.to_u8()
+    }
+    // Smoothing.
+    for i in 0..4u64 { d[548 + i] = v[682 + i] }
+    d[552] = v[686] & 7
+    d[553] = ((v[686] >> 3 & 3).to_u64() | cut_out(modes, 6, 1) << 2 | cut_out(modes, 3, 1) << 3).to_u8()
+    for i in 0..10u64 { d[554 + i] = v[687 + i] }
+    d[564] = cut_out(modes, 4, 2).to_u8()
+    let mended = get16(v, 730)
+    for i in 0..3u64 {
+        d[565 + i] = (mended >> (i * 2).to_u32() & 3).to_u8()
+        set16(mut d, 568 + i * 2, if mended & 63 == 0 { 8 } else { 6 + (mended >> 6 & 3) - (if i > 0 { mended >> 8 & 1 } else { 0 }) })
+    }
+    // How coarse it is.
+    d[576] = cut_out(modes, 0, 3).to_u8()
+    for (to, from) in [(577u64, 697u64), (578, 698), (579, 699), (580, 701), (581, 700), (582, 702)] { d[to] = v[from] }
+    let finer = get16(v, 704)
+    for i in 0..3u64 { d[583 + i] = if finer & 1 == 1 { (finer >> (1 + i * 4).to_u32() & 15).to_u8() } else { DX_NONE } }
+    d[588] = v[712] | v[713] << 2
+    for i in 0..16u64 { d[589 + i] = v[714 + i] >> 2 | (v[714 + i] & 3) << 6 }
+    d[605] = v[681]
+    d[606] = (cut_out(sorts, 0, 2) | cut_out(sorts, 3, 1) << 2 | cut_out(sorts, 2, 1) << 3).to_u8()
+    for i in 0..8u64 { d[610 + i] = v[216 + i] }
+    for i in 0..128u64 { d[618 + i] = v[88 + i] }
+    // Noise.
+    let g = get32(v, 240)
+    if g & 1 == 1 {
+        set16(mut d, 746, 1 | cut_out(g, 2, 2) << 1 | cut_out(g, 1, 1) << 3 | cut_out(g, 4, 8) << 4 | (if v[3] == 0 { 1u64 } else { 0 }) << 12)
+        set16(mut d, 748, get16(v, 244))
+        for (to, from, n) in [(750u64, 247u64, 14u64), (779, 276, 10), (800, 297, 10)] {
+            for i in 0..n { d[to + i * 2] = v[from + i]; d[to + i * 2 + 1] = v[from + n + i] }
+            d[to + n * 2] = v[from - 1]
+        }
+        for i in 0..74u64 { d[821 + i] = v[317 + i] ^ 128 }
+        for i in 0..2u64 {
+            d[895 + i] = v[391 + i]
+            d[897 + i] = v[396 + i]
+            d[900 + i] = v[394 + i]
+            d[902 + i] = v[398 + i]
+        }
+    }
+    set32(mut d, 908, count)
+    d
+}
+
+/// Where the pieces of a picture in AV1 are, each a `DXVA_Tile_AV1`, from what VA-API is told of them.
+priv fn dx_tiles(pieces: [u8], count: u64) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(count * 16, 0)
+    for i in 0..count {
+        for k in 0..4u64 { d[i * 16 + k] = pieces[i * 40 + 4 + k]; d[i * 16 + 4 + k] = pieces[i * 40 + k] }
+        for k in 0..4u64 { d[i * 16 + 8 + k] = pieces[i * 40 + 12 + k] }
+        d[i * 16 + 14] = DX_NONE
+    }
+    d
+}
+
+/// The slices of a picture with a mark before each, and where they are in that. Its size has to be a multiple of 128.
+priv fn dx_slices(parts: Vec<VaPart>, data: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let list: Vec<u8> = Vec.filled(parts.len() * 10, 0)
+    let all: Vec<u8> = []
+    for i in 0..parts.len() {
+        let p = parts[i]
+        set32(mut list, i * 10, all.len())
+        set32(mut list, i * 10 + 4, p.to - p.from + 3)
+        all.push(0)
+        all.push(0)
+        all.push(1)
+        all.push_bytes(data[p.from..p.to])
+    }
+    while all.len() % 128 != 0 { all.push(0) }
+    (list, all)
+}

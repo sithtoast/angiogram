@@ -30,6 +30,8 @@ struct VaStep {
     most: [u64; 2] = [0; 2],
     /// How many bits its numbers have.
     deep: u64 = 8,
+    /// What VA-API doesn't ask for, but Direct3D does. What's in it is where each kind of video fills it in.
+    more: Vec<i32> = [],
     /// It's of a kind that chips can do: with half as much colour each way, and up to 10 bits.
     good: bool = true,
 

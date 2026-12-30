@@ -196,6 +196,7 @@ priv fn read_head(mut g: Reading, d: [u8]) -> Option<(Head, u64, u64)> {
     h.sharp = b.take(d, 3).to_i32()
     g.kept.adjust = b.bit(d)
     if g.kept.adjust && b.bit(d) {
+        h.adjusts = true
         for i in 0..4u64 { if b.bit(d) { g.kept.by_ref[i] = change(mut b, d, 6) } }
         for i in 0..2u64 { if b.bit(d) { g.kept.by_way[i] = change(mut b, d, 6) } }
     }
@@ -203,6 +204,7 @@ priv fn read_head(mut g: Reading, d: [u8]) -> Option<(Head, u64, u64)> {
     let base: i32 = b.take(d, 8).to_i32()
     let more: [i32; 3] = [0; 3]
     for i in 0..3u64 { if b.bit(d) { more[i] = change(mut b, d, 4) } }
+    h.coarse = [base, more[0], more[1], more[2]]
     h.exact = base == 0 && more[0] == 0 && more[1] == 0 && more[2] == 0
 
     h.sorts = b.bit(d)

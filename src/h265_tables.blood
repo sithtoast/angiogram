@@ -107,7 +107,7 @@ priv const WAVES: [i16; 512] = [
 
 /// The order things are stored in, from the top left on: for squares of 1, 2, 4 and 8, slanting, by rows and by columns.
 /// Each is how far to the right, and 16 times how far down.
-priv const ORDERS: [u8; 255] = [
+const ORDERS: [u8; 255] = [
     0, 0, 16, 1, 17, 0, 16, 1, 32, 17, 2, 48, 33, 18, 3, 49, 34,
     19, 50, 35, 51, 0, 16, 1, 32, 17, 2, 48, 33, 18, 3, 64, 49, 34,
     19, 4, 80, 65, 50, 35, 20, 5, 96, 81, 66, 51, 36, 21, 6, 112, 97,

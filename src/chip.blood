@@ -37,6 +37,17 @@ pub fn find_chips() -> Vec<ChipInfo> needs { Chip } fails { Error } {
         return [ChipInfo { name: mac_name(), decodes, trouble: if encodes.is_empty() { trouble } else { "" }, encodes }]
     }
     let all: Vec<ChipInfo> = []
+    if std.os.target() is .Windows {
+        for c in dx_cards()? {
+            let l = try { dx_link(c.card)? } catch { Error { .. } => continue }
+            let decodes: Vec<Codec> = []
+            for codec in [Codec.H264, Codec.Hevc, Codec.Vp9, Codec.Av1] { if l.decodes(codec) { decodes.push(codec) } }
+            l.close()
+            if !decodes.is_empty() { all.push(ChipInfo { name: c.name.clone(), decodes, encodes: [], trouble: "on Windows, chips only decode here", card: c.card }) }
+        }
+        if all.is_empty() { fail Error { what: "there's no graphics card here that decodes video" } }
+        return all
+    }
     let why = ""
     try { all.push(nvidia_chip()?) } catch { Error { what, .. } => { why = what } }
     // Whoever has no VA-API may still have NVIDIA's driver, and the other way round.

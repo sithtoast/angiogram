@@ -66,6 +66,10 @@ priv struct Head {
     level: i32 = 0,
     sharp: i32 = 0,
     exact: bool = false,
+    /// The same as it's stored: how coarse everything is, and by how much the first numbers for brightness, those for colours, and the others for colours differ.
+    coarse: [i32; 4] = [0; 4],
+    /// Whether it says anew how much smoothing differs.
+    adjusts: bool = false,
     /// For each sort of place: the first number of a square and the others, for brightness and colours.
     steps: [[i32; 4]; 8] = [[0; 4]; 8],
     /// How much to smooth, for each sort of place, picture referred to, and whether it moves.

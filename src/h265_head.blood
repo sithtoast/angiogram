@@ -65,6 +65,7 @@ priv fn read_set(s: [u8], mut b: angiogram.h264.Bits, sets: Vec<Set>, last: bool
         let back: u64 = if last { b.number(s).to_u64() + 1 } else { 1 }
         if back > n { return .None }
         let from: Set = sets[n - back]
+        out.other = from.count
         let minus: bool = b.bit(s)
         let by: i32 = (std.num.min(b.number(s), 0x7fff) + 1).to_i32()
         if minus { by = -by }

@@ -65,9 +65,10 @@ priv struct Frame {
 @derive(Copy, Eq)
 priv struct Tone { primaries: u32 = 2, curve: u32 = 2, matrix: u32 = 2, full: bool = false }
 
-/// Which pictures are kept while one is made: how far they are from it in order, those before it first.
+/// Which pictures are kept while one is made: how far they are from it in order, those before it first. If it's told as what's different from
+/// another set, `other` is how many that one has.
 @derive(Copy)
-priv struct Set { far: [i32; 16] = [0; 16], used: [bool; 16] = [false; 16], before: u64 = 0, count: u64 = 0 }
+priv struct Set { far: [i32; 16] = [0; 16], used: [bool; 16] = [false; 16], before: u64 = 0, count: u64 = 0, other: u64 = 0 }
 
 /// What applies to many pictures (a sequence parameter set).
 priv struct Film {

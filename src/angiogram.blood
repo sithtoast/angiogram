@@ -8,7 +8,7 @@ namespace angiogram
 
 /// What it takes to reach the video chip, whoever made it. A program that uses `angiogram` puts this in its `provide`, and what
 /// calls it in its `needs`. More can be added to it, for other chips, and programs stay as they are.
-pub bundle Chip = { Mac, Nvidia, Va }
+pub bundle Chip = { Mac, Nvidia, Va, Dx }
 
 /// What went wrong. `code` is the system's or the driver's own number for it, or 0.
 @derive(Show)
