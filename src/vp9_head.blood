@@ -121,6 +121,7 @@ priv fn read_head(mut g: Reading, d: [u8]) -> Option<(Head, u64, u64)> {
     if profile == 3 && b.bit(d) { return .None }
     if b.bit(d) { h.context = b.take(d, 3).to_u64(); return .Some((h, 0, 0)) }
     h.after_key = g.last_key
+    h.profile = profile
     h.key = !b.bit(d)
     h.shown = b.bit(d)
     h.sturdy = b.bit(d)
@@ -198,6 +199,7 @@ priv fn read_head(mut g: Reading, d: [u8]) -> Option<(Head, u64, u64)> {
         for i in 0..4u64 { if b.bit(d) { g.kept.by_ref[i] = change(mut b, d, 6) } }
         for i in 0..2u64 { if b.bit(d) { g.kept.by_way[i] = change(mut b, d, 6) } }
     }
+    h.fresh = fresh
     let base: i32 = b.take(d, 8).to_i32()
     let more: [i32; 3] = [0; 3]
     for i in 0..3u64 { if b.bit(d) { more[i] = change(mut b, d, 4) } }

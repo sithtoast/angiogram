@@ -1,0 +1,153 @@
+/// What VA-API is told of pictures that become H.264 or HEVC. It's what `h26_say.blood` writes, once more, and what FFmpeg tells it.
+///
+/// The numbers are places in what libva's `va_enc_h264.h` and `va_enc_hevc.h` describe.
+namespace angiogram
+
+/// One of the two pictures as decoders see them: its number, its turn since the last keyframe, and flags.
+@derive(Copy)
+priv struct Seen { picture: u32, turn: u64, flags: u64 }
+
+/// No picture.
+priv const NO_PICTURE: Seen = Seen { picture: VA_NONE, turn: 0, flags: 1 }
+
+/// H.264 counts each half of a picture for the order.
+priv fn set_h264_seen(mut d: Vec<u8>, at: u64, s: Seen) {
+    set32(mut d, at, s.picture.to_u64())
+    set32(mut d, at + 4, s.turn % (1 << H264_COUNT))
+    set32(mut d, at + 8, s.flags)
+    set32(mut d, at + 12, s.turn * 2)
+    set32(mut d, at + 16, s.turn * 2)
+}
+
+priv fn set_hevc_seen(mut d: Vec<u8>, at: u64, s: Seen) {
+    set32(mut d, at, s.picture.to_u64())
+    set32(mut d, at + 4, s.turn)
+    set32(mut d, at + 8, s.flags)
+}
+
+priv fn va_h264_series(o: Options, p: H26Plan) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(1132, 0)
+    set8(mut d, 1, p.level)
+    let far = o.key_seconds * o.rate
+    set32(mut d, 4, far)
+    set32(mut d, 8, far)
+    // Each is made from the one right before, and one is kept.
+    set32(mut d, 12, 1)
+    set32(mut d, 16, std.num.min(o.bitrate, 2000000000))
+    set32(mut d, 20, 1)
+    set16(mut d, 24, p.made_w / 16)
+    set16(mut d, 26, p.made_h / 16)
+    // 4:2:0, whole pictures, and how they're numbered and ordered.
+    set32(mut d, 28, 1 | 1 << 2 | 1 << 5 | (H264_COUNT - 4) << 6 | 2 << 10)
+    if p.made_w != p.w || p.made_h != p.h {
+        set8(mut d, 1068, 1)
+        set32(mut d, 1076, (p.made_w - p.w) / 2)
+        set32(mut d, 1084, (p.made_h - p.h) / 2)
+    }
+    // The shape of a dot, the rate, and that no picture waits.
+    set8(mut d, 1088, 1)
+    set32(mut d, 1092, 7 | 15 << 3 | 15 << 8 | 1 << 15)
+    let square = p.dot_w == p.dot_h
+    set8(mut d, 1096, if square { 1 } else { 255 })
+    if !square { set32(mut d, 1100, p.dot_w); set32(mut d, 1104, p.dot_h) }
+    set32(mut d, 1108, 1)
+    set32(mut d, 1112, p.rate * 2)
+    d
+}
+
+/// `from` is the picture that it's made from, and `to` the new one.
+priv fn va_h264_picture(p: H26Plan, key: bool, from: Seen, to: Seen, out: u32) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(648, 0)
+    set_h264_seen(mut d, 0, to)
+    for i in 0..16 { set_h264_seen(mut d, 36 + i * 36, if i == 0 && !key { from } else { NO_PICTURE }) }
+    set32(mut d, 612, out.to_u64())
+    set16(mut d, 620, to.turn % (1 << H264_COUNT))
+    set8(mut d, 622, 26)
+    // Whether it's a key, that others are made from it, how bits are packed, and larger blocks.
+    set32(mut d, 628, (if key { 1 } else { 0 }) | 1 << 1 | 1 << 3 | (if p.high { 1 << 8 } else { 0 }))
+    d
+}
+
+/// The whole picture is one piece.
+priv fn va_h264_piece(p: H26Plan, key: bool, from: Seen, keys: u64) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(3140, 0)
+    set32(mut d, 4, p.made_w / 16 * (p.made_h / 16))
+    set32(mut d, 8, VA_NONE.to_u64())
+    set8(mut d, 12, if key { 2 } else { 0 })
+    if key { set16(mut d, 14, keys % 2) }
+    set8(mut d, 32, 1)
+    for i in 0..64 { set_h264_seen(mut d, 36 + i * 36, if i == 0 && !key { from } else { NO_PICTURE }) }
+    d
+}
+
+priv fn va_hevc_series(o: Options, p: H26Plan) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(116, 0)
+    set8(mut d, 0, 1)
+    set8(mut d, 1, p.level)
+    set8(mut d, 2, if p.level == 255 { 1 } else { 0 })
+    let far = o.key_seconds * o.rate
+    set32(mut d, 4, far)
+    set32(mut d, 8, far)
+    set32(mut d, 12, 1)
+    set32(mut d, 16, std.num.min(o.bitrate, 2000000000))
+    set16(mut d, 20, p.made_w)
+    set16(mut d, 22, p.made_h)
+    set32(mut d, 24, 1 | (if p.uneven { 1 << 11 } else { 0 }) | (if p.softer { 1 << 12 } else { 0 }) | (if p.recalls { 1 << 15 } else { 0 }))
+    set8(mut d, 28, p.least_block - 3)
+    set8(mut d, 29, p.most_block - p.least_block)
+    set8(mut d, 30, p.least_turned - 2)
+    set8(mut d, 31, p.most_turned - p.least_turned)
+    set8(mut d, 32, p.deep_inter)
+    set8(mut d, 33, p.deep_intra)
+    d
+}
+
+priv fn va_hevc_picture(p: H26Plan, key: bool, from: Seen, to: Seen, out: u32) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(576, 0)
+    set_hevc_seen(mut d, 0, to)
+    for i in 0..15 { set_hevc_seen(mut d, 28 + i * 28, if i == 0 && !key { from } else { NO_PICTURE }) }
+    set32(mut d, 448, out.to_u64())
+    // Whose movements it can look at.
+    set8(mut d, 452, if p.recalls { 0 } else { 255 })
+    set8(mut d, 454, 26)
+    set8(mut d, 455, if p.varies { p.most_block - p.least_block } else { 0 })
+    set8(mut d, 505, if key { 19 } else { 1 })
+    set32(mut d, 508, (if key { 1 | 1 << 1 } else { 2 << 1 }) | 1 << 4 | (if p.skips { 1 << 8 } else { 0 }) | (if p.varies { 1 << 9 } else { 0 }) | 1 << 16)
+    d
+}
+
+priv fn va_hevc_piece(p: H26Plan, key: bool, from: Seen) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(1076, 0)
+    let size: u64 = 1 << p.most_block
+    set32(mut d, 4, (p.made_w + size - 1) / size * ((p.made_h + size - 1) / size))
+    set8(mut d, 8, if key { 2 } else if p.twice { 0 } else { 1 })
+    for i in 0..15 { set_hevc_seen(mut d, 12 + i * 28, if i == 0 && !key { from } else { NO_PICTURE }) }
+    for i in 0..15 { set_hevc_seen(mut d, 432 + i * 28, if i == 0 && !key && p.twice { from } else { NO_PICTURE }) }
+    set8(mut d, 1034, 5)
+    set32(mut d, 1040, 1 | (if p.recalls && !key { 1 << 4 } else { 0 }) | (if p.softer { 3 << 5 } else { 0 }) | (if key { 0 } else { 1 << 13 }))
+    d
+}
+
+/// What the card says of how it makes HEVC. Without that, it's what the oldest of these drivers can do.
+priv fn hevc_plan(p: H26Plan, tools: Option<u32>, blocks: Option<u32>, ways: Option<u32>) -> H26Plan {
+    let p = p
+    // Two bits for each tool, which are 0 if the chip doesn't have it.
+    if tools is .Some(t) && t != 0 {
+        p.uneven = (t >> 4) & 3 != 0
+        p.softer = (t >> 6) & 3 != 0
+        p.recalls = (t >> 10) & 3 != 0
+        p.skips = (t >> 20) & 3 != 0
+        p.varies = (t >> 22) & 3 != 0
+    }
+    if blocks is .Some(b) && b != 0 {
+        p.most_block = (b & 3).to_u64() + 3
+        p.least_block = ((b >> 4) & 3).to_u64() + 3
+        p.most_turned = ((b >> 6) & 3).to_u64() + 2
+        p.least_turned = ((b >> 8) & 3).to_u64() + 2
+        p.deep_inter = ((b >> 10) & 3).to_u64()
+        p.deep_intra = ((b >> 14) & 3).to_u64()
+    }
+    // Some only make pictures from two others.
+    if ways is .Some(w) { p.twice = w & 4 != 0 }
+    p
+}

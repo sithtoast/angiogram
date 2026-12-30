@@ -1,8 +1,8 @@
 /// Turns pictures into H.264, HEVC or AV1 with a video chip.
 ///
 /// This part doesn't know any chip. It looks after the order, the times and the layout. The encoding itself is done by a Mac
-/// (`mac_encoder.blood`) or by an NVIDIA chip (`nvidia_encoder.blood`). Another one needs a file of its own, and a line in
-/// `open_encoder` and in the functions below that hand on to it.
+/// (`mac_encoder.blood`), by an NVIDIA chip (`nvidia_encoder.blood`), or by one of AMD or Intel (`va_encoder.blood`). Another one
+/// needs a file of its own, and a line in `open_encoder` and in the functions below that hand on to it.
 namespace angiogram
 
 /// How the bytes of a picture lie, without gaps: first all brightness, then colour at half the width and height.
@@ -39,6 +39,30 @@ pub struct Options {
     pub live: bool = false,
     /// Lets pictures be encoded in another order than they're shown. It looks better for the same bits, and adds delay. It does nothing for AV1.
     pub reorder: bool = false,
+    /// Which graphics card on Linux, as `find_chips` numbers them, or 0 for the first that can do it. It has to be the one that has the
+    /// pictures, for those that are `Shared`.
+    pub card: u64 = 0,
+}
+
+/// A picture that's on the graphics card already, as programs on Linux hand them to each other: as DMA-BUFs. A screen is one, for example.
+pub struct Shared {
+    /// It can be larger than the video. Then what's too much on the right and at the bottom is left out.
+    pub width: u64,
+    pub height: u64,
+    /// How its dots are stored, and how they're laid out on the card: what Linux calls the DRM format and the modifier.
+    pub format: u32,
+    pub modifier: u64,
+    /// Its parts, in the order that Linux has them. Most have one. Some cards have more, for what they need to know about the first.
+    pub parts: Vec<SharedPart>,
+}
+
+@derive(Copy)
+pub struct SharedPart {
+    /// The number of the open file. It stays yours to close, and can be closed once `add_shared` is done.
+    pub file: i32,
+    pub offset: u64,
+    /// How many bytes there are from one row to the next.
+    pub pitch: u64,
 }
 
 /// How many pictures can be under way before some have to be taken.
@@ -52,12 +76,17 @@ pub struct Packet {
     pub at: i64,
     pub decode_at: i64,
     pub key: bool,
+    /// How large decoders make it. Some chips make pictures larger than `Options` says, up to what they can do. What's too much is on
+    /// the right and at the bottom. Whoever shows it has to cut it off, so tell them.
+    pub width: u64 = 0,
+    pub height: u64 = 0,
 }
 
 /// An encoder at work. Release it with `close`.
 pub linear struct Encoder {
     priv mac: Vec<MacEncoder>,
     priv nvidia: Vec<NvidiaEncoder>,
+    priv va: Vec<VaEncoder>,
     priv options: Options,
     priv mixed: std.bytes.Bytes,
     priv pushed: u64,
@@ -85,14 +114,26 @@ pub fn open_encoder(options: Options) -> Encoder needs { Chip } fails { Error } 
     if options.bitrate == 0 || options.rate == 0 || options.key_seconds == 0 || options.dot_w == 0 || options.dot_h == 0 { fail Error { what: "the bitrate, rate, key_seconds and dot can't be 0" } }
     let mac = Vec.new_linear<MacEncoder>()
     let nvidia = Vec.new_linear<NvidiaEncoder>()
+    let va = Vec.new_linear<VaEncoder>()
     let wrong: Option<Error> = .None
-    try { if std.os.target() is .MacOs { mac.push_linear(mac_encoder(options)?) } else { nvidia.push_linear(nvidia_encoder(options)?) } } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } }
+    if std.os.target() is .MacOs {
+        try { mac.push_linear(mac_encoder(options)?) } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } }
+    } else {
+        if options.card == 0 { try { nvidia.push_linear(nvidia_encoder(options)?) } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } } }
+        if nvidia.is_empty() {
+            // If there's neither, both say why.
+            let first = if wrong is .Some(w) { w.what.clone() } else { "" }
+            try { va.push_linear(va_encoder(options)?); wrong = .None } catch { Error { what, code } => { wrong = .Some(Error { what: if first == "" { what } else { "$first. And $what" }, code }) } }
+            options.reorder = false
+        }
+    }
     if wrong is .Some(w) {
         Vec.drain_with(move mac) { move m => MacEncoder.close(move m) }
         Vec.drain_with(move nvidia) { move n => NvidiaEncoder.close(move n) }
+        Vec.drain_with(move va) { move v => VaEncoder.close(move v) }
         fail w
     }
-    Encoder { mac: move mac, nvidia: move nvidia, options, mixed: std.bytes.Bytes.new(), pushed: 0, taken: 0, last: std.i64.MIN, times: Vec.filled(ROUND, 0) }
+    Encoder { mac: move mac, nvidia: move nvidia, va: move va, options, mixed: std.bytes.Bytes.new(), pushed: 0, taken: 0, last: std.i64.MIN, times: Vec.filled(ROUND, 0) }
 }
 
 /// How many bytes a picture has.
@@ -108,21 +149,60 @@ priv fn Encoder.hand_over(mut e: Encoder, pixels: [u8], at: i64, key: bool) need
     let w = e.options.width
     let h = e.options.height
     if pixels.len() != e.picture_size() { fail Error { what: "the picture has ${pixels.len()} bytes instead of ${e.picture_size()}" } }
-    if at <= e.last { fail Error { what: "each picture has to be shown later than the one before" } }
-    if e.pushed - e.taken >= MOST_PACKETS { fail Error { what: "take the finished pictures before more are pushed" } }
+    e.check_turn(at)?
     if e.options.layout == .I420 {
         let part = w * h / 4
         e.mixed.resize(part * 2, 0)
         mix(pixels[w * h..w * h + part], pixels[w * h + part..], mut e.mixed.slice_mut(0, part * 2))
     }
     let colour: [u8] = if e.options.layout == .I420 { e.mixed } else { pixels[w * h..] }
-    if !e.mac.is_empty() { e.mac[0].push(pixels[..w * h], colour, at, key)? } else { e.nvidia[0].push(pixels[..w * h], colour, at, key)? }
+    if !e.mac.is_empty() { e.mac[0].push(pixels[..w * h], colour, at, key)? }
+    else if !e.va.is_empty() { e.va[0].push(pixels[..w * h], colour, at, key)? }
+    else { e.nvidia[0].push(pixels[..w * h], colour, at, key)? }
+    e.count_in(at)
+}
+
+priv fn Encoder.check_turn(e: Encoder, at: i64) fails { Error } {
+    if at <= e.last { fail Error { what: "each picture has to be shown later than the one before" } }
+    if e.pushed - e.taken >= MOST_PACKETS { fail Error { what: "take the finished pictures before more are pushed" } }
+}
+
+priv fn Encoder.count_in(mut e: Encoder, at: i64) {
     // The chip says that the first is decoded when it's shown, and so on, though some are shown before their turn
     // to be decoded. So all are decoded as much earlier as that takes.
     if e.pushed == 0 { for i in 0..BEHIND { e.times[i] = at - (BEHIND - i).to_i64() * TICKS / e.options.rate.to_i64() } }
     e.times[(e.pushed + BEHIND) % ROUND] = at
     e.last = at
     e.pushed += 1
+}
+
+/// Gets a picture ready that's on the graphics card already, and gives a number for `push_shared`. Its dots can change after that, so
+/// add the few that a screen goes round in once, and drop them with `drop_shared`. That only works with AMD's and Intel's chips.
+pub fn Encoder.add_shared(mut e: Encoder, p: Shared) -> u64 needs { Chip } fails { Error } {
+    if e.va.is_empty() { fail Error { what: "this chip only takes pictures from the computer's memory" } }
+    if p.width < e.options.width || p.height < e.options.height { fail Error { what: "the picture is smaller than the video" } }
+    e.va[0].add_shared(p)?
+}
+
+/// Hands over what a picture from `add_shared` shows now, without copying it to the computer's memory. `at` is as for `push`, and `key`
+/// makes it a keyframe. The dots have to stay as they are until its packet is taken.
+pub fn Encoder.push_shared(mut e: Encoder, number: u64, at: i64, key: bool = false) needs { Chip } fails { Error } {
+    if e.va.is_empty() { fail Error { what: "this chip only takes pictures from the computer's memory" } }
+    e.check_turn(at)?
+    e.va[0].push_shared(number, at, key)?
+    e.count_in(at)
+}
+
+/// Forgets a picture from `add_shared`. `close` forgets them all.
+pub fn Encoder.drop_shared(mut e: Encoder, number: u64) needs { Chip } { if !e.va.is_empty() { e.va[0].drop_shared(number) } }
+
+/// Changes how many bits there are for each second, from the next picture on, without a keyframe. NVIDIA's chips can't yet.
+pub fn Encoder.set_bitrate(mut e: Encoder, bitrate: u64) needs { Chip } fails { Error } {
+    if bitrate == 0 { fail Error { what: "the bitrate can't be 0" } }
+    if !e.mac.is_empty() { e.mac[0].set_bitrate(bitrate)? }
+    else if !e.va.is_empty() { e.va[0].set_bitrate(bitrate) }
+    else { fail Error { what: "the bitrate can't be changed on the way with an NVIDIA chip yet" } }
+    e.options.bitrate = bitrate
 }
 
 /// Puts one byte of `a` and one of `b` next to each other, in turn.
@@ -137,28 +217,37 @@ priv fn mix(a: [u8], b: [u8], mut out: [u8]) {
 pub fn Encoder.take(mut e: Encoder) -> Option<Packet> needs { Chip } fails { Error } {
     let turn = e.times[e.taken % ROUND]
     if e.mac.is_empty() {
-        let .Some(p) = e.nvidia[0].take()? else { return .None }
+        let .Some(p) = (if e.va.is_empty() { e.nvidia[0].take()? } else { e.va[0].take()? }) else { return .None }
         e.taken += 1
-        if e.options.reorder { p.decode_at = turn }
+        e.fill_in(mut p, turn)
         return .Some(move p)
     }
     let sample = e.mac[0].next()
     if sample == 0 { return .None }
     e.taken += 1
     let p = e.mac[0].read(sample)?
-    if e.options.reorder { p.decode_at = turn }
+    e.fill_in(mut p, turn)
     .Some(move p)
 }
 
+/// What all chips have in common. Most make pictures just as large as they should be.
+priv fn Encoder.fill_in(e: Encoder, mut p: Packet, turn: i64) {
+    if e.options.reorder { p.decode_at = turn }
+    if p.width == 0 { p.width = e.options.width; p.height = e.options.height }
+}
+
 /// Waits until all that was pushed is encoded. Take the rest after it.
-pub fn Encoder.finish(mut e: Encoder) needs { Chip } fails { Error } { if !e.mac.is_empty() { e.mac[0].finish()? } else { e.nvidia[0].finish()? } }
+pub fn Encoder.finish(mut e: Encoder) needs { Chip } fails { Error } {
+    if !e.mac.is_empty() { e.mac[0].finish()? } else if !e.va.is_empty() { e.va[0].finish() } else { e.nvidia[0].finish()? }
+}
 
 /// How many pictures were pushed but not taken. After `finish` and the last `take`, those were left out.
 pub fn Encoder.missing(e: Encoder) -> u64 { e.pushed - e.taken }
 
 /// Stops the encoder. What wasn't taken is gone.
 pub fn Encoder.close(move e: Encoder) needs { Chip } {
-    let Encoder { mac, nvidia, .. } = move e
+    let Encoder { mac, nvidia, va, .. } = move e
     Vec.drain_with(move mac) { move m => MacEncoder.close(move m) }
     Vec.drain_with(move nvidia) { move n => NvidiaEncoder.close(move n) }
+    Vec.drain_with(move va) { move v => VaEncoder.close(move v) }
 }

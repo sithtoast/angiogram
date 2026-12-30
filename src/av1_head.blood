@@ -65,9 +65,10 @@ priv fn series(d: [u8]) -> Option<Series> {
     let s: Series = Series { there: true }
     let profile: u32 = b.take(d, 3)
     if profile > 2 { return .None }
-    let _ = b.flag(d)
+    s.profile = profile
+    s.still = b.flag(d)
     s.small = b.flag(d)
-    if s.small { let _ = b.take(d, 5) }
+    if s.small { s.level = b.take(d, 5) }
     else {
         let paced: bool = b.flag(d)
         if paced {
@@ -87,7 +88,9 @@ priv fn series(d: [u8]) -> Option<Series> {
         s.points = b.take(d, 5).to_u64() + 1
         for i in 0..s.points {
             s.layers[i] = b.take(d, 12)
-            if b.take(d, 5) > 7 { let _ = b.flag(d) }
+            let level = b.take(d, 5)
+            let tier = if level > 7 { b.take(d, 1) } else { 0 }
+            if i == 0 { s.level = level; s.tier = tier }
             if s.timed {
                 s.has_times[i] = b.flag(d)
                 if s.has_times[i] { let _ = b.take(d, s.delay_bits); let _ = b.take(d, s.delay_bits); let _ = b.flag(d) }
@@ -134,7 +137,7 @@ priv fn series(d: [u8]) -> Option<Series> {
                 if k.deep == 12 { k.half[0] = b.take(d, 1).to_u64(); k.half[1] = if k.half[0] == 1 { b.take(d, 1).to_u64() } else { 0 } }
                 else { k.half = [1, 0] }
             }
-            if k.half[1] == 1 { let _ = b.take(d, 2) }
+            if k.half[1] == 1 { s.place = b.take(d, 2) }
         }
         s.apart = b.flag(d)
     }
@@ -219,7 +222,8 @@ priv fn read_tiles_at(mut h: Head, mut b: Bits, d: [u8]) -> bool {
     let least_both: u64 = std.num.max(least, doublings(area, rows * cols))
     let n: u64 = 0
     let at: u64 = 0
-    if b.flag(d) {
+    h.equal = b.flag(d)
+    if h.equal {
         let most: u64 = doublings(1, std.num.min(cols, 64))
         h.split[0] = least
         while h.split[0] < most && b.flag(d) { h.split[0] += 1 }
@@ -387,6 +391,7 @@ priv fn read_head(mut g: Reading, d: [u8], layer: Option<u32>) -> Told {
         h.showable = if h.shown { kind != 0 } else { b.flag(d) }
         h.sturdy = kind == 3 || kind == 0 && h.shown || b.flag(d)
     }
+    h.sort = kind
     h.key = kind == 0
     h.alone = kind == 0 || kind == 2
     if h.key && h.shown { for i in 0..8u64 { g.slots[i].there = false; g.slots[i].order = 0 } }
@@ -453,6 +458,7 @@ priv fn read_head(mut g: Reading, d: [u8], layer: Option<u32>) -> Told {
     }
     if h.kind.w * h.kind.h > MOST || h.kind.w > 32768 || h.kind.h > 32768 || h.kind.w < 1 { return .Wrong }
     h.learns = !(s.small || h.fixed) && !b.flag(d)
+    h.after_ref = after
     if after < 7 {
         h.after = .Some(h.refs[after + 1])
         h.kept = g.slots[h.refs[after + 1]].kept
@@ -484,6 +490,7 @@ priv fn read_head(mut g: Reading, d: [u8], layer: Option<u32>) -> Told {
             if h.sorts_told { h.sorts_guessed = b.flag(d) }
             data = b.flag(d)
         }
+        h.sorts_new = data
         if data {
             for i in 0..8u64 { for j in 0..8u64 {
                 let bits: u64 = [8u64, 6, 6, 6, 6, 3, 0, 0][j]
@@ -514,7 +521,8 @@ priv fn read_head(mut g: Reading, d: [u8], layer: Option<u32>) -> Told {
         if !h.kind.gray && (h.level[0] != 0 || h.level[1] != 0) { h.level[2] = b.take(d, 6).to_i32(); h.level[3] = b.take(d, 6).to_i32() }
         h.sharp = b.take(d, 3).to_i32()
         h.adjust = b.flag(d)
-        if h.adjust && b.flag(d) {
+        h.adjust_new = h.adjust && b.flag(d)
+        if h.adjust_new {
             for i in 0..8u64 { if b.flag(d) { h.kept.by_ref[i] = b.signed(d, 7) } }
             for i in 0..2u64 { if b.flag(d) { h.kept.by_way[i] = b.signed(d, 7) } }
         }
@@ -607,34 +615,40 @@ priv fn push_shown(g: Reading, mut out: Vec<Job>, move j: Job) {
     out.push(j)
 }
 
-/// Takes in where the data of some tiles is, and once all are there, reads the picture.
+/// Takes in where the data of some tiles is. True once all of the picture's are there. If something's wrong, the picture is over.
 @overflow(wrap)
-priv fn read_group(mut g: Reading, p: Vec<u8>, from: u64, to: u64, time: u64, mut out: Vec<Job>, mut spare: Vec<Job>) needs { std.tasks.Tasks } {
+priv fn gather(mut g: Reading, p: [u8], from: u64, to: u64) -> bool {
     let h: Head = g.head
     let all: u64 = h.tiles[0] * h.tiles[1]
     let b: Bits = Bits { at: from * 8 }
     let (first, last): (u64, u64) = (0, all - 1)
     if all > 1 && b.flag(p) { first = b.take(p, h.split[0] + h.split[1]).to_u64(); last = b.take(p, h.split[0] + h.split[1]).to_u64() }
     let at: u64 = b.at + 7 >> 3
-    if first != g.parts.len() || last < first || last >= all { g.open = false; return }
+    if first != g.parts.len() || last < first || last >= all { g.open = false; return false }
     for i in first..last + 1 {
         let size: u64 = if to > at { to - at } else { 0 }
         if i < last {
-            if size < h.size_bytes { g.open = false; return }
+            if size < h.size_bytes { g.open = false; return false }
             let n: u64 = 1
             for k in 0..h.size_bytes { n += p[at + k].to_u64() << 8 * k }
             at += h.size_bytes
-            if n > size - h.size_bytes { g.open = false; return }
+            if n > size - h.size_bytes { g.open = false; return false }
             size = n
         }
-        if size == 0 { g.open = false; return }
+        if size == 0 { g.open = false; return false }
         g.parts.push([at, at + size])
         at += size
     }
-    if last + 1 < all { return }
+    if last + 1 < all { return false }
     g.open = false
+    true
+}
+
+/// Reads the picture once all of its tiles are there.
+priv fn read_group(mut g: Reading, p: Vec<u8>, from: u64, to: u64, time: u64, mut out: Vec<Job>, mut spare: Vec<Job>) needs { std.tasks.Tasks } {
+    if !gather(mut g, p, from, to) { return }
     let j: Job = spare.pop() ?? Job {}
-    j.head = h
+    j.head = g.head
     j.again = .None
     j.anew = false
     j.time = time
@@ -644,17 +658,21 @@ priv fn read_group(mut g: Reading, p: Vec<u8>, from: u64, to: u64, time: u64, mu
 
 /// Has a picture shown that's there already. If it's a key, everything goes on from it.
 priv fn show_again(mut g: Reading, mut j: Job, slot: u64) -> bool {
+    if !go_on_from(mut g, slot) { return false }
     let s: Slot = g.slots[slot]
-    if !s.there { return false }
     j.again = .Some(slot)
     j.anew = s.key
     j.head.grain = s.grain
     j.head.shown = true
-    if s.key {
-        for i in 0..8u64 { g.slots[i] = s }
-        for p in mut g.past { p.slots = if p.slots >> slot.to_u32() & 1 == 1 { 255 } else { 0 } }
-    }
+    if s.key { for p in mut g.past { p.slots = if p.slots >> slot.to_u32() & 1 == 1 { 255 } else { 0 } } }
     true
+}
+
+/// If the picture in a place is a key that's shown now, it's in all places from then on. False if there's nothing there.
+priv fn go_on_from(mut g: Reading, slot: u64) -> bool {
+    let s: Slot = g.slots[slot]
+    if s.there && s.key { for i in 0..8u64 { g.slots[i] = s } }
+    s.there
 }
 
 /// Reads all of a picture, and keeps what later ones need of it. False if it can't be used.
@@ -710,10 +728,15 @@ priv fn read_picture(mut g: Reading, mut j: Job) -> bool needs { std.tasks.Tasks
         }
         if keeps { let _ = std.slice.copy_from(mut q.sorts[..], g.sorts) } else if !h.sorts { let _ = std.slice.fill(mut q.sorts[..], 0u8) }
         std.mem.replace(mut g.past[at], q)
-        let s: Slot = Slot { there: true, kind: k, alone: h.alone, key: h.key, order: h.order, orders: h.orders, kept: h.kept, grain: h.grain }
-        for i in 0..8u64 { if h.renews >> i.to_u32() & 1 == 1 { g.slots[i] = s } }
+        remember(mut g, h)
     }
     true
+}
+
+/// Keeps what later pictures need to know of this one, but for the larger things.
+priv fn remember(mut g: Reading, h: Head) {
+    let s: Slot = Slot { there: true, kind: h.kind, alone: h.alone, key: h.key, order: h.order, orders: h.orders, kept: h.kept, grain: h.grain }
+    for i in 0..8u64 { if h.renews >> i.to_u32() & 1 == 1 { g.slots[i] = s } }
 }
 
 /// Sets back how often each question was asked, so that odds change quickly again.

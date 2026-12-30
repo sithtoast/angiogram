@@ -12,13 +12,14 @@ try() {
     what=$1; shift; log=$(mktemp "$work/log.XXXXXX")
     if "$@" >"$log" 2>&1; then echo "ok      $what"; else echo "FAILED  $what"; tail -n 40 "$log" | sed 's/^/        /'; touch "$work/failed"; fi
 }
-mkdir -p "$work/angiogram" "$work/user/src" && cp -R package.blood workspace.blood src lib examples "$work/angiogram/" && cd "$work/angiogram" && git init -q && git add -A &&
+mkdir -p "$work/angiogram/test" "$work/user/src" && cp -R package.blood workspace.blood src lib examples "$work/angiogram/" && cp -R test/va "$work/angiogram/test/" && cd "$work/angiogram" && git init -q && git add -A &&
     git -c user.name=check -c user.email=check@localhost -c commit.gpgsign=false commit -qm check && commit=$(git rev-parse HEAD) || { echo "check: can't make a copy" >&2; exit 1; }
 
 try "the tests pass" blood test
 try "decode builds" blood build angiogram.examples.decode.main -o "$work/decode"
 try "encode builds" blood build angiogram.examples.encode.main -o "$work/encode"
 try "it compiles for Linux" blood build angiogram.examples.decode.main --target linux-x64 --emit ir -o "$work/linux"
+try "the test for real cards does, too" blood build angiogram.card.main --target linux-x64 --emit ir -o "$work/card"
 
 # decoded NAME SOURCE HOW ENCODER_ARGUMENTS...: makes a sample, and decodes it. HOW can be "nochip", or "deep" for 10 bits.
 decoded() {
@@ -69,10 +70,10 @@ vc1() {
         [ "$(wc -l <"$work/vc1.ours")" -eq 6 ] && diff "$work/vc1.ours" "$work/vc1.theirs" || { echo "$f"; return 1; }
     done
 }
-# free NAME ENCODER_ARGUMENTS...: the same for VP8, VP9 and AV1, which come in packets.
+# free NAME HOW ENCODER_ARGUMENTS...: the same for VP8, VP9 and AV1, which come in packets.
 free() {
-    name=$1; shift
-    ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x352:rate=25" -frames:v 60 -pix_fmt yuv420p "$@" "$work/$name.ivf" 2>/dev/null && "$work/decode" <"$work/$name.ivf" >"$work/$name.y4m" || return 1
+    name=$1; how=$2; shift 2
+    ffmpeg -v error -y -f lavfi -i "testsrc2=size=640x352:rate=25" -frames:v 60 -pix_fmt yuv420p "$@" "$work/$name.ivf" 2>/dev/null && "$work/decode" $how <"$work/$name.ivf" >"$work/$name.y4m" || return 1
     ffmpeg -v error -i "$work/$name.y4m" -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/$name.ours"
     ffmpeg -v error -i "$work/$name.ivf" -pix_fmt yuv420p -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/$name.theirs"
     : >"$work/$name.y4m"
@@ -115,9 +116,10 @@ if command -v ffmpeg >/dev/null; then
     try "made-up VC-1 is the same" vc1 &
     try "H.264 in halves is the same" halves &
     wait
-    try "VP8 is the same as FFmpeg's" free vp8 -c:v libvpx -b:v 900k -cpu-used 5 &
-    try "VP9 is the same as FFmpeg's" free vp9 -c:v libvpx-vp9 -b:v 900k -cpu-used 5 &
-    try "AV1 is the same as FFmpeg's" free av1 -c:v libsvtav1 -preset 10 &
+    try "VP8 is the same as FFmpeg's" free vp8 "" -c:v libvpx -b:v 900k -cpu-used 5 &
+    try "VP9 is the same as FFmpeg's" free vp9 "" -c:v libvpx-vp9 -b:v 900k -cpu-used 5 &
+    try "AV1 is the same as FFmpeg's" free av1 "" -c:v libsvtav1 -preset 10 &
+    try "AV1 without the chip too" free av1own nochip -c:v libsvtav1 -preset 10 &
     wait
     try "encoded H.264 decodes" encoded h264 bt709 1920x1080
     try "encoded HEVC decodes" encoded hevc bt709 1280x720

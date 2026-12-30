@@ -34,6 +34,12 @@ priv struct Kind {
 @derive(Copy)
 priv struct Series {
     there: bool = false,
+    /// It's a single picture.
+    still: bool = false,
+    /// Which tools can be used, and how much a decoder has to be able to do for it.
+    profile: u32 = 0,
+    level: u32 = 0,
+    tier: u32 = 0,
     small: bool = false,
     even: bool = false,
     timed: bool = false,
@@ -69,6 +75,8 @@ priv struct Series {
     tone: [u32; 3] = [2; 3],
     full: bool = false,
     apart: bool = false,
+    /// Where colours lie between the dots: 0 if it isn't said.
+    place: u32 = 0,
     grain: bool = false,
 }
 
@@ -113,6 +121,8 @@ priv struct Head {
     s: Series = Series {},
     /// How many squares of 4 by 4 a large one has each way.
     side: u64 = 16,
+    /// What sort it is, as it's stored: 0 for a key, 1 for one made from others, 2 for one that needs none, 3 for a switch to another size.
+    sort: u32 = 0,
     key: bool = false,
     /// It needs no others, but isn't always a key.
     alone: bool = false,
@@ -140,11 +150,15 @@ priv struct Head {
     learns: bool = false,
     /// The picture whose odds and so on it goes on from.
     after: Option<u64> = .None,
+    /// The same as it's stored: which of the seven, or 7 for none.
+    after_ref: u64 = 7,
     /// Where tiles start, how many there are across and down, and how many as powers of 2.
     col_at: [u64; 65] = [0; 65],
     row_at: [u64; 65] = [0; 65],
     tiles: [u64; 2] = [1; 2],
     split: [u64; 2] = [0; 2],
+    /// They're all equally large.
+    equal: bool = false,
     teacher: u64 = 0,
     size_bytes: u64 = 0,
     base: i32 = 0,
@@ -155,6 +169,8 @@ priv struct Head {
     sorts: bool = false,
     sorts_told: bool = false,
     sorts_guessed: bool = false,
+    /// What's different in them is told anew.
+    sorts_new: bool = false,
     sort_first: bool = false,
     sort_last: i32 = 0,
     delta_q: bool = false,
@@ -167,6 +183,7 @@ priv struct Head {
     level: [i32; 4] = [0; 4],
     sharp: i32 = 0,
     adjust: bool = false,
+    adjust_new: bool = false,
     damping: i32 = 3,
     clear_bits: u64 = 0,
     clears: [[i32; 4]; 8] = [[0; 4]; 8],
@@ -435,6 +452,63 @@ pub fn look(p: [u8]) -> Option<(u64, u64, u64, u64, bool)> {
         at = o.to
     }
     .None
+}
+
+/// What a video chip has to be told before the first picture.
+pub struct Header {
+    /// The header itself, as a piece with its size.
+    pub piece: Vec<u8>,
+    /// What MP4 and Matroska call `av1C`: the most important of it in four bytes, and then the header again.
+    pub record: Vec<u8>,
+    /// How many bits the numbers have.
+    pub deep: i32,
+    pub w: u64,
+    pub h: u64,
+    /// Which colours there are, how bright the numbers are and how colours are mixed, as H.273 has those, with 2 for what isn't said.
+    pub tone: [u32; 3],
+    /// Whether the numbers use the full range.
+    pub full: bool,
+}
+
+/// The header in a packet, or none if there isn't a good one.
+pub fn header(p: [u8]) -> Option<Header> {
+    let at: u64 = 0
+    while part(p, at) is .Some(o) {
+        if o.what == 1 {
+            let .Some(s) = series(p[o.from..o.to]) else { return .None }
+            let piece: Vec<u8> = []
+            push_piece(mut piece, p, at, o)
+            let k = s.kind
+            let depth: u32 = if k.deep == 12 { 0x60 } else if k.deep == 10 { 0x40 } else { 0 }
+            let half = k.half[0].to_u32() << 3 | k.half[1].to_u32() << 2
+            let record: Vec<u8> = [0x81, (s.profile << 5 | s.level).to_u8(), (s.tier << 7 | depth | (if k.gray { 16 } else { 0 }) | half | s.place).to_u8(), 0]
+            for b in piece { record.push(b) }
+            return .Some(Header { piece: move piece, record: move record, deep: k.deep, w: s.size[0], h: s.size[1], tone: s.tone, full: s.full })
+        }
+        at = o.to
+    }
+    .None
+}
+
+/// A packet as MP4 has it: each piece says how long it is, and the mark for the time of a new picture is left out, as is what only fills space.
+pub fn as_sample(p: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(p.len() + 8)
+    let at: u64 = 0
+    while part(p, at) is .Some(o) {
+        if o.what != 2 && o.what != 15 { push_piece(mut out, p, at, o) }
+        at = o.to
+    }
+    out
+}
+
+/// Adds the piece `o`, which begins at `at`, with its size.
+priv fn push_piece(mut out: Vec<u8>, p: [u8], at: u64, o: Piece) {
+    out.push(p[at] | 2)
+    if p[at] & 4 != 0 { out.push(p[at + 1]) }
+    let size = o.to - o.from
+    while size > 127 { out.push((size & 127 | 128).to_u8()); size = size >> 7 }
+    out.push(size.to_u8())
+    for b in p[o.from..o.to] { out.push(b) }
 }
 
 /// Takes in a packet, whose picture is to be shown at `time`. What comes of it may only be there after a few more.

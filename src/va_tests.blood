@@ -1,0 +1,38 @@
+/// What the parts for VA-API do by themselves, without a driver. With a made-up one, `test/va` tests all of it.
+namespace angiogram
+
+test "a card's name is found in what its driver says" {
+    assert card_name("Mesa Gallium driver 26.1.0 for AMD Radeon RX 7900 XTX (radeonsi, navi31, LLVM 22.1.0, DRM 3.64, 7.2.11)") == "AMD Radeon RX 7900 XTX"
+    assert card_name("Intel iHD driver for Intel(R) Gen Graphics - 26.2.3 ()") == "Intel graphics"
+    assert card_name("Something else") == "Something else"
+}
+
+test "a shared picture is described as VA-API wants it" {
+    // Two parts in one file, and a third in another.
+    let parts: Vec<SharedPart> = [SharedPart { file: 7, offset: 0, pitch: 7680 }, SharedPart { file: 7, offset: 8294400, pitch: 512 }, SharedPart { file: 9, offset: 64, pitch: 256 }]
+    let p = Shared { width: 1920, height: 1080, format: 0x34325258, modifier: 0x0200000018601b04, parts }
+    let .Some((name, colours, light)) = va_format(p.format) else { assert false; return }
+    // 'BGRX', which is what Linux calls XR24.
+    assert (name, colours, light) == (0x58524742, 0x20000, true)
+    let d = va_shared(p, name, [9000000, 9000000, 4096])
+    assert d.len() == 312
+    assert (get32(d, 0), get32(d, 4), get32(d, 8), get32(d, 12)) == (0x58524742, 1920, 1080, 2)
+    assert (get32(d, 16), get32(d, 20), get64(d, 24)) == (7, 9000000, 0x0200000018601b04)
+    assert (get32(d, 32), get32(d, 36), get64(d, 40)) == (9, 4096, 0x0200000018601b04)
+    // One layer, as Linux describes it, with three parts: where each is, and how far its rows are apart.
+    assert (get32(d, 80), get32(d, 84), get32(d, 88)) == (1, 0x34325258, 3)
+    assert (get32(d, 92), get32(d, 96), get32(d, 100)) == (0, 0, 1)
+    assert (get32(d, 108), get32(d, 112), get32(d, 116)) == (0, 8294400, 64)
+    assert (get32(d, 124), get32(d, 128), get32(d, 132)) == (7680, 512, 256)
+    assert va_format(1) is .None
+}
+
+test "live video keeps to its bitrate, and other video can go above it" {
+    let o = Options { width: 1920, height: 1080, bitrate: 20000000, rate: 60, live: true }
+    let live = va_wishes(o)
+    assert get32(live[0], 4) == 60 + 65536
+    assert (get32(live[1], 4), get32(live[1], 8)) == (20000000, 100)
+    assert get32(live[2], 8) == 5000000
+    o.live = false
+    assert (get32(va_wishes(o)[1], 4), get32(va_wishes(o)[1], 8)) == (30000000, 67)
+}

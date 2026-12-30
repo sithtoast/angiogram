@@ -1,0 +1,152 @@
+/// What the test needs of Linux itself: pictures on a graphics card, to share them with the encoder. A screen's, or one of its own.
+namespace angiogram.card
+
+extern service C {
+    fn room(count: u64, size: u64) -> u64 = "calloc"
+    fn give_back(at: u64) = "free"
+    fn write(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn read(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    fn open(@ptr path: [u8], how: i32) -> i32 = "open"
+    fn close(file: i32) -> i32 = "close"
+    fn ask(file: i32, what: u64, @ptr mut about: [u8]) -> i32 = "ioctl"
+    fn own(@ptr path: [u8], user: u32, group: u32) -> i32 = "chown"
+    fn see(at: u64, n: u64, how: i32, shared: i32, file: i32, from: i64) -> u64 = "mmap"
+    fn unsee(at: u64, n: u64) -> i32 = "munmap"
+    fn hidden_file(@ptr name: [u8], how: u32) -> i32 = "memfd_create"
+    fn put(file: i32, @ptr from: [u8], n: u64, at: i64) -> i64 = "pwrite"
+}
+
+fn with_zero(s: str) -> Vec<u8> { let b = std.bytes.of_str(s); b.push(0); b }
+fn set32(mut d: Vec<u8>, at: u64, v: u64) { for i in 0..4 { d[at + i] = (v >> i * 8 & 255).to_u8() } }
+fn set64(mut d: Vec<u8>, at: u64, v: u64) { set32(mut d, at, v & 4294967295); set32(mut d, at + 4, v >> 32) }
+fn get32(d: [u8], at: u64) -> u64 { d[at].to_u64() | d[at + 1].to_u64() << 8 | d[at + 2].to_u64() << 16 | d[at + 3].to_u64() << 24 }
+fn get64(d: [u8], at: u64) -> u64 { get32(d, at) | get32(d, at + 4) << 32 }
+
+/// A number in base 16, as Linux tells of layouts.
+fn hex(v: u64) -> str { let b: Vec<u8> = []; for i in 0..16 { let d = (v >> 60 - i * 4 & 15).to_u8(); b.push(if d < 10 { 48 + d } else { 87 + d }) }; std.bytes.to_str(b) ?? "" }
+
+fn there(path: str) -> bool needs { C } {
+    let f = C.open(with_zero(path), 0x80000)
+    if f < 0 { return false }
+    let _ = C.close(f)
+    true
+}
+
+/// Opens the part of Linux that belongs to the same card, and can show pictures. It has another number.
+fn screens_of(card: u64) -> Option<i32> needs { C } {
+    for n in 0..16u64 {
+        if !there("/sys/class/drm/card$n/device/drm/renderD$card") { continue }
+        let f = C.open(with_zero("/dev/dri/card$n"), 0x80002)
+        if f < 0 { return .None }
+        // If nobody shows anything, the first to open it is in charge of the screen. That isn't wanted.
+        let d: Vec<u8> = Vec.filled(16, 0)
+        let _ = C.ask(f, 0x641f, mut d)
+        // All parts of a picture, and not only those that lie over it.
+        set64(mut d, 0, 2)
+        set64(mut d, 8, 1)
+        let _ = C.ask(f, 0x4010640d, mut d)
+        return .Some(f)
+    }
+    .None
+}
+
+/// The parts that a screen shows now, by their numbers, each with the number of its picture.
+fn shown(file: i32) -> Vec<(u64, u64)> needs { C } {
+    let out: Vec<(u64, u64)> = []
+    let d: Vec<u8> = Vec.filled(16, 0)
+    let list = C.room(256, 4)
+    set64(mut d, 0, list)
+    set32(mut d, 8, 256)
+    if C.ask(file, 0xc01064b5, mut d) == 0 {
+        let all: Vec<u8> = Vec.filled(1024, 0)
+        let _ = C.read(mut all, list, 1024)
+        for i in 0..std.num.min(get32(d, 8), 256) { let picture = picture_in(file, get32(all, i * 4)); if picture != 0 { out.push((get32(all, i * 4), picture)) } }
+    }
+    C.give_back(list)
+    out
+}
+
+/// The number of the picture in a part of the screen, or 0.
+fn picture_in(file: i32, part: u64) -> u64 needs { C } {
+    let d: Vec<u8> = Vec.filled(32, 0)
+    set32(mut d, 0, part)
+    if C.ask(file, 0xc02064b6, mut d) != 0 { 0 } else { get32(d, 8) }
+}
+
+/// Shares a picture that the screen shows. Close its files afterwards.
+fn share(file: i32, picture: u64) -> angiogram.Shared needs { C } fails { angiogram.Error } {
+    let d: Vec<u8> = Vec.filled(104, 0)
+    set32(mut d, 0, picture)
+    if C.ask(file, 0xc06864ce, mut d) != 0 { fail angiogram.Error { what: "the picture is gone" } }
+    if get32(d, 20) == 0 { fail angiogram.Error { what: "Linux only shows the screen's memory to administrators: run it with sudo" } }
+    let p = angiogram.Shared { width: get32(d, 4), height: get32(d, 8), format: get32(d, 12).to_u32(), modifier: if get32(d, 16) & 2 != 0 { get64(d, 72) } else { 0x00ffffffffffffff }, parts: [] }
+    let handles: Vec<u64> = []
+    let files: Vec<i32> = []
+    for i in 0..4 {
+        let h = get32(d, 20 + i * 4)
+        if h == 0 { break }
+        let k: u64 = 0
+        while k < handles.len() && handles[k] != h { k += 1 }
+        // Each piece of memory once.
+        if k == handles.len() { handles.push(h); files.push(out_of(file, h)) }
+        p.parts.push(angiogram.SharedPart { file: files[k], offset: get32(d, 52 + i * 4), pitch: get32(d, 36 + i * 4) })
+    }
+    for h in handles { forget(file, h) }
+    for q in p.parts { if q.file < 0 { close_all(p); fail angiogram.Error { what: "the picture can't be shared" } } }
+    p
+}
+
+/// A file for a piece of the card's memory, or -1.
+fn out_of(file: i32, handle: u64) -> i32 needs { C } {
+    let d: Vec<u8> = Vec.filled(12, 0)
+    set32(mut d, 0, handle)
+    set32(mut d, 4, 0x80002)
+    if C.ask(file, 0xc00c642d, mut d) != 0 { -1 } else { get32(d, 8).to_i32() }
+}
+
+fn forget(file: i32, handle: u64) needs { C } { let d: Vec<u8> = Vec.filled(8, 0); set32(mut d, 0, handle); let _ = C.ask(file, 0x40086409, mut d) }
+
+fn close_all(p: angiogram.Shared) needs { C } {
+    let done: Vec<i32> = []
+    for q in p.parts { if q.file >= 0 && !done.contains(q.file) { let _ = C.close(q.file); done.push(q.file) } }
+}
+
+/// A picture of its own, whose dots have four bytes: blue, green, red and nothing. It lies on the card, or with `pretend` in a file.
+struct Own { picture: angiogram.Shared, at: u64, size: u64 }
+
+fn own_picture(file: i32, w: u64, h: u64, pretend: bool) -> Own needs { C } fails { angiogram.Error } {
+    if pretend {
+        let pitch = w * 4 + 256
+        let f = C.hidden_file(with_zero("picture"), 1)
+        let _ = C.put(f, [0], 1, (pitch * h - 1).to_i64())
+        let at = C.see(0, pitch * h, 3, 1, f, 0)
+        return Own { picture: angiogram.Shared { width: w, height: h, format: 0x34325258, modifier: 0, parts: [angiogram.SharedPart { file: f, offset: 0, pitch }] }, at, size: pitch * h }
+    }
+    let d: Vec<u8> = Vec.filled(32, 0)
+    set32(mut d, 0, h)
+    set32(mut d, 4, w)
+    set32(mut d, 8, 32)
+    if C.ask(file, 0xc02064b2, mut d) != 0 { fail angiogram.Error { what: "the card has no room for a picture of this test's own" } }
+    let handle = get32(d, 16)
+    let pitch = get32(d, 20)
+    let size = get64(d, 24)
+    let f = out_of(file, handle)
+    let m: Vec<u8> = Vec.filled(16, 0)
+    set32(mut m, 0, handle)
+    let at: u64 = if C.ask(file, 0xc01064b3, mut m) == 0 { C.see(0, size, 3, 1, file, get64(m, 8).to_i64()) } else { std.u64.MAX }
+    forget(file, handle)
+    if f < 0 || at == std.u64.MAX { fail angiogram.Error { what: "a picture of this test's own can't be shared or written" } }
+    Own { picture: angiogram.Shared { width: w, height: h, format: 0x34325258, modifier: 0, parts: [angiogram.SharedPart { file: f, offset: 0, pitch }] }, at, size }
+}
+
+/// Fills it with grey dots, each as bright as in `bright`, in the full range.
+fn Own.paint(p: Own, bright: [u8]) needs { C } {
+    let w = p.picture.width
+    let row: Vec<u8> = Vec.filled(w * 4, 0)
+    for y in 0..p.picture.height {
+        for x in 0..w { let v = bright[y * w + x]; row[x * 4] = v; row[x * 4 + 1] = v; row[x * 4 + 2] = v }
+        let _ = C.write(p.at + y * p.picture.parts[0].pitch, row, w * 4)
+    }
+}
+
+fn Own.close(p: Own) needs { C } { let _ = C.unsee(p.at, p.size); close_all(p.picture) }
