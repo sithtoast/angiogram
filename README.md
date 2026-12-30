@@ -24,11 +24,10 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 
 | With NVIDIA's chips | Tried with a real one |
 |---|---|
-| Decoding MPEG-2, H.264, HEVC and VC-1, and encoding H.264 | Yes: a Quadro P2000 with driver 580 on x86-64 |
+| Decoding MPEG-2, H.264, HEVC, VC-1 and VP9, and encoding H.264 | Yes: a Quadro P2000 with driver 580 on x86-64 |
 | Decoding MPEG-4 | A film plays with the same P2000. It's so little work that the chip's load, 0 to 1 %, doesn't quite prove that the chip does it |
-| Decoding VP9 | Not yet, only with the made-up driver |
-| Decoding VP8 | Not yet. By NVIDIA's list, a P2000 can't |
-| Decoding AV1 (RTX 30 and newer), and encoding it (RTX 40 and newer) | Not yet |
+| Decoding VP8 | Not yet, only with the made-up driver. By NVIDIA's list, a P2000 can't |
+| Decoding AV1 (RTX 30 and newer), and encoding it (RTX 40 and newer) | Not yet, only with the made-up driver |
 
 For Windows it isn't meant yet.
 
