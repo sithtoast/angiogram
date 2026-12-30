@@ -96,7 +96,7 @@ fn write_picture(p: angiogram.Picture, mut count: u64, mut size: u64) needs { st
         if count > 0 { std.sys.Stdio.eprintln("the size changed to ${w}x$h") }
         // The rate is only a guess here: the times are what counts.
         let scan = if !p.interlaced { "p" } else if p.top_first { "t" } else { "b" }
-        std.sys.Stdio.write_out("YUV4MPEG2 W$w H$h F30:1 I$scan ${if p.deep { "C420p10 XYSCSS=420P10" } else { "C420jpeg" }}\n")?
+        std.sys.Stdio.write_out("YUV4MPEG2 W$w H$h F30:1 I$scan A${p.dot_w}:${p.dot_h} ${if p.deep { "C420p10 XYSCSS=420P10" } else { "C420jpeg" }}\n")?
         size = w << 32 | h
     }
     count += 1

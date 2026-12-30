@@ -144,9 +144,9 @@ priv fn begin_decoder(codec: Codec, chip: bool, deep: bool, as_is: bool, shows: 
         try { mac.push_linear(mac_decoder(codec, chip, deep, as_is, shows)?) } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } }
     } else if chip || !own {
         if card == 0 { try { nvidia.push_linear(nvidia_decoder(codec, deep, as_is)?) } catch { Error { what, code } => { if !own { wrong = .Some(Error { what, code }) } } } }
-        if nvidia.is_empty() && (codec == .Vp9 || codec == .Av1) {
+        if nvidia.is_empty() && (codec == .Vp9 || codec == .Av1 || codec == .H264 || codec == .Hevc) {
             try { va.push_linear(va_decoder(codec, deep, as_is, card)?); wrong = .None }
-            catch { Error { what, code } => { wrong = .Some(if wrong is .Some(w) { Error { what: "${w.what}. And $what", code } } else { Error { what, code } }) } }
+            catch { Error { what, code } => { if !own { wrong = .Some(if wrong is .Some(w) { Error { what: "${w.what}. And $what", code } } else { Error { what, code } }) } } }
         }
     }
     if wrong is .Some(w) {
@@ -180,6 +180,7 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
     }
     if decode_at > d.safe { d.safe = decode_at }
     if !p.picture && !d.nvidia.is_empty() { d.nvidia[0].header(data) }
+    if !p.picture && !d.va.is_empty() { d.va[0].header(data) }
     if !p.picture { if !d.mpeg4.is_empty() { d.mpeg4[0].header(data) } else if !d.vc1.is_empty() { d.vc1[0].header(data) }; return }
     if d.broken && p.key {
         d.end_session()
@@ -190,6 +191,7 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
         if !d.own.is_empty() { d.own[0].reset() }
         if !d.mpeg4.is_empty() { d.mpeg4[0].reset() }
         if !d.vc1.is_empty() { d.vc1[0].reset() }
+        if !d.va.is_empty() && !is_free(d.headers.codec) { d.va[0].restart() }
         d.waiting = false
         d.floor = at
     }
@@ -200,7 +202,7 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
     if !d.mpeg4.is_empty() { d.decode_mpeg4(p.body, at)?; return }
     if !d.vc1.is_empty() { d.decode_vc1(p.body, at)?; return }
     if !d.nvidia.is_empty() { d.decode_nvidia(data, at, decode_at, p.key)?; return }
-    if !d.va.is_empty() { d.decode_va(data, at)?; return }
+    if !d.va.is_empty() { d.decode_va(data, at, decode_at)?; return }
     if d.mac.is_empty() { d.skipped += 1; return }
     d.mac[0].decode(p.body)?
     d.collect(at, p.key)?
@@ -231,12 +233,24 @@ priv fn Decoder.decode_nvidia(mut d: Decoder, data: [u8], at: i64, decode_at: i6
     d.push(data, at, decode_at)?
 }
 
-/// Has a chip of AMD's or Intel's decode `data`. If it can't, `open_either` knows what to do.
-priv fn Decoder.decode_va(mut d: Decoder, data: [u8], at: i64) needs { Chip } fails { Error } {
+/// Has a chip of AMD's or Intel's decode `data`. If it can't do this kind of H.264, the decoder here goes on.
+priv fn Decoder.decode_va(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs { Chip } fails { Error } {
     let shown: Vec<Picture> = []
     let failed: Option<Error> = try { d.va[0].decode(data, at, mut shown)?; .None } catch { Error { what, code } => .Some(Error { what, code }) }
     d.keep(move shown)
-    if failed is .Some(e) { d.waiting = true; fail e }
+    let .Some(e) = failed else { return }
+    d.waiting = true
+    // `open_either` knows what to do.
+    if is_free(d.headers.codec) { fail e }
+    d.misses += 1
+    d.va[0].restart()
+    // As with NVIDIA's: once can be damage, and twice in a row is more than that.
+    if d.worked && (d.misses < 2 || d.headers.codec != .H264) { d.damaged += 1; return }
+    if d.headers.codec != .H264 { fail e }
+    let old = std.mem.replace(mut d.va, Vec.new_linear<VaDecoder>())
+    Vec.drain_with(move old) { move v => VaDecoder.close(move v) }
+    if !d.new_own() { fail e }
+    d.push(data, at, decode_at)?
 }
 
 /// Has the NVIDIA chip decode MPEG-4 or VC-1, whose headers the decoder here reads as well. If the chip can't do it or go on, that one does.
@@ -423,9 +437,14 @@ priv fn Decoder.decode_vc1(mut d: Decoder, body: [u8], at: i64) fails { Error } 
 
 /// Whether the H.264 decoder here can go on with new headers. If so, it knows them after this.
 priv fn Decoder.new_own(mut d: Decoder) -> bool {
-    // An NVIDIA chip does it all, and a Mac's only whole pictures.
-    let other = !d.nvidia.is_empty() || !d.mac.is_empty() && d.chip && !d.headers.fields
-    if d.headers.codec != .H264 || d.headers.sets.len() < 2 || other { d.own.clear(); return false }
+    // An NVIDIA chip does it all, and the others here only whole pictures.
+    let other = !d.nvidia.is_empty() || (!d.mac.is_empty() && d.chip || !d.va.is_empty()) && !d.headers.fields
+    if d.headers.codec != .H264 || d.headers.sets.len() < 2 || other {
+        // A chip that goes on after the decoder here doesn't know its pictures.
+        if !d.own.is_empty() && !d.va.is_empty() { d.waiting = true }
+        d.own.clear()
+        return false
+    }
     let fresh = d.own.is_empty()
     if fresh { d.own.push(angiogram.h264.live_decoder()) }
     for s in d.headers.sets { d.own[0].header(s) }
@@ -437,8 +456,8 @@ priv fn Decoder.new_own(mut d: Decoder) -> bool {
 /// Takes in new headers, and starts again if the decoder can't go on with them.
 priv fn Decoder.new_format(mut d: Decoder) needs { Chip } fails { Error } {
     if d.new_own() { d.end_session_only(); return }
-    // An NVIDIA chip's own reader finds them.
-    if !d.nvidia.is_empty() { return }
+    // An NVIDIA chip's own reader finds them, and so does the one for AMD's and Intel's.
+    if !d.nvidia.is_empty() || !d.va.is_empty() { return }
     if d.mac.is_empty() {
         if d.headers.sets.len() >= 2 && !d.worked { fail Error { what: "this kind of H.264 can't be decoded here" } }
         return
@@ -522,7 +541,9 @@ pub fn Decoder.damaged(d: Decoder) -> u64 { d.damaged }
 
 /// Whether the video chip does the work. It's only known after the first picture.
 pub fn Decoder.uses_chip(d: Decoder) -> bool needs { Chip } {
-    if !d.nvidia.is_empty() || !d.va.is_empty() { return d.worked }
+    if !d.nvidia.is_empty() { return d.worked }
+    // The decoder here does pictures with two moments, even if there's a chip for the others.
+    if d.own.is_empty() && !d.va.is_empty() { return d.worked }
     if !d.own.is_empty() || !d.mpeg4.is_empty() || !d.vc1.is_empty() { return false }
     !d.mac.is_empty() && d.mac[0].uses_chip()
 }

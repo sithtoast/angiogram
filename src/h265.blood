@@ -213,6 +213,8 @@ priv struct Whole {
     /// Pictures that are waiting are to be dropped.
     drops: bool = false,
     set: Set = Set {},
+    /// How many bits it took to tell that, if it isn't one of the film's.
+    set_bits: u64 = 0,
     /// Those kept for long: their places, how many bits of those are known, and whether they're used here.
     longs: [i32; 16] = [0; 16],
     long_whole: [bool; 16] = [false; 16],

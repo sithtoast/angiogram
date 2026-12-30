@@ -138,6 +138,8 @@ priv struct Film {
     bottom: i32 = 0,
     cycle: Vec<i32> = [],
     refs: u64 = 0,
+    /// Pictures may be left out on purpose.
+    gaps: bool = false,
     across: u64 = 0,
     /// In blocks, for a whole picture.
     down: u64 = 0,
@@ -170,6 +172,8 @@ priv struct Style {
     weighted: bool = false,
     both: u32 = 0,
     qp: i32 = 26,
+    /// The same for a rare kind of slice.
+    other_qp: i32 = 26,
     colour: [i32; 2] = [0; 2],
     smoothing: bool = false,
     strict: bool = false,
@@ -315,6 +319,9 @@ pub struct Decoder {
     priv across: u64 = 0,
     priv down: u64 = 0,
     priv at_once: bool = false,
+    /// It only keeps track of pictures, which a chip makes, and what that is told goes to `asks`.
+    priv bare: bool = false,
+    priv asks: Vec<Ask> = [],
     /// What was said about the next picture.
     priv told: Told = Told {},
     /// Whether there was a picture in halves or a woven one in this film.
@@ -672,7 +679,7 @@ priv fn read_film(s: [u8], mut b: Bits) -> (u64, Film) {
         for _ in 0..k { f.cycle.push(b.signed(s)) }
     }
     f.refs = b.number(s).to_u64()
-    let _ = b.bit(s)
+    f.gaps = b.bit(s)
     f.across = b.number(s).to_u64() + 1
     f.down = b.number(s).to_u64() + 1
     f.whole = b.bit(s)
@@ -750,7 +757,7 @@ priv fn read_style(s: [u8], mut b: Bits, films: Vec<Film>) -> (u64, Style) {
     y.weighted = b.bit(s)
     y.both = b.take(s, 2)
     y.qp = 26 + b.signed(s)
-    let _ = b.signed(s)
+    y.other_qp = 26 + b.signed(s)
     y.colour[0] = std.num.clamp(b.signed(s), -12, 12)
     y.colour[1] = y.colour[0]
     y.smoothing = b.bit(s)
@@ -800,6 +807,7 @@ priv fn slice(mut d: Decoder, p: [u8], time: u64) -> bool {
     let s: Vec<u8> = unwrap(p, mut b)
     let h: Head = Head { importance: p[0] >> 5 & 3, key: p[0] & 31 == 5 }
     if !read_head(mut d, s, mut b, mut h, time) { return false }
+    if d.bare { ask(mut d, h, b, p.len()); return true }
     // Everything that changes goes to one place, and everything else stays where it is.
     let j: Job = std.mem.replace(mut d.job, Job {})
     j.data = s

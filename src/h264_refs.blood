@@ -49,7 +49,7 @@ priv fn begin(mut d: Decoder, h: Head, film: Film, time: u64) {
     d.job.open = true
     d.job.across = film.across
     d.job.down = if h.field > 0 { film.down / 2 } else { film.down }
-    let n: u64 = d.job.across * d.job.down
+    let n: u64 = if d.bare { 0 } else { d.job.across * d.job.down }
     d.job.blocks.clear()
     d.job.blocks.reserve(n)
     for _ in 0..n { d.job.blocks.push(Block {}) }
@@ -65,7 +65,7 @@ priv fn begin(mut d: Decoder, h: Head, film: Film, time: u64) {
 /// A picture with room for everything.
 priv fn new_frame(mut d: Decoder, film: Film) -> Frame {
     let f: Frame = d.spare.pop() ?? Frame {}
-    let n: u64 = film.across * film.down
+    let n: u64 = if d.bare { 0 } else { film.across * film.down }
     if f.y.len() != n * 256 + SPARE { f.y.clear(); f.y.resize_u8(n * 256 + SPARE, 128) }
     if f.u.len() != n * 64 + SPARE || film.grey {
         f.u.clear()
@@ -197,8 +197,10 @@ priv fn finish(mut d: Decoder) {
     if !d.job.open { return }
     d.job.open = false
     let j: Job = std.mem.replace(mut d.job, Job {})
-    if j.made < j.across * j.down { j.now.holes += j.across * j.down - j.made; patch(mut j, d) }
-    smooth_all(mut j, d.films[d.film].grey)
+    if !d.bare {
+        if j.made < j.across * j.down { j.now.holes += j.across * j.down - j.made; patch(mut j, d) }
+        smooth_all(mut j, d.films[d.film].grey)
+    }
     let field: u8 = j.head.field
     if field == 2 {
         let m: Vec<Motion> = std.mem.replace(mut j.motion, [])
@@ -297,6 +299,7 @@ priv fn put_away(mut d: Decoder) {
     let f: Frame = std.mem.replace(mut d.job.now, Frame {})
     if f.fields == 1 { f.order[1] = f.order[0] }
     if f.fields == 2 { f.order[0] = f.order[1] }
+    if d.bare { d.frames.push(f); drop_unused(mut d); return }
     if d.at_once {
         f.leaves = true
         d.ready.push(f.id)

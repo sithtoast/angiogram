@@ -44,7 +44,7 @@ pub fn find_chips() -> Vec<ChipInfo> needs { Chip } fails { Error } {
     for card in FIRST_CARD..FIRST_CARD + MOST_CARDS {
         let l = try { va_link(card)? } catch { Error { .. } => continue }
         let decodes: Vec<Codec> = []
-        for codec in [Codec.Vp9, Codec.Av1] { if l.decodes(codec) is .Some(_) { decodes.push(codec) } }
+        for codec in [Codec.H264, Codec.Hevc, Codec.Vp9, Codec.Av1] { if l.decodes(codec) is .Some(_) { decodes.push(codec) } }
         let encodes: Vec<Codec> = []
         for codec in [Codec.H264, Codec.Hevc, Codec.Av1] { if l.encodes(codec) is .Some(_) { encodes.push(codec) } }
         let trouble = if encodes.is_empty() { "it has no encoder that can be used here" } else { "" }

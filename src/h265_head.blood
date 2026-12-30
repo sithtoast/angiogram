@@ -375,7 +375,7 @@ priv fn read_head(s: [u8], mut b: angiogram.h264.Bits, f: Film, y: Style, mut w:
     // Only two kinds of picture start with nothing before them.
     if w.kind != 19 && w.kind != 20 {
         w.order_low = b.take(s, f.order_bits).to_i32()
-        if !b.bit(s) { match read_set(s, mut b, f.sets, true) { .Some(x) => w.set = x, .None => return false } }
+        if !b.bit(s) { let from: u64 = b.at; match read_set(s, mut b, f.sets, true) { .Some(x) => w.set = x, .None => return false }; w.set_bits = b.at - from }
         else {
             if f.sets.is_empty() { return false }
             let i: u64 = b.take(s, bits_for(f.sets.len())).to_u64()

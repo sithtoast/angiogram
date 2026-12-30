@@ -39,6 +39,20 @@ priv fn next_mark(d: [u8], at: u64) -> u64 {
     d.len()
 }
 
+/// Where the units of H.264 or HEVC are in `d`, without the marks before them and the zeros after them.
+fn units(d: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at = next_mark(d, 0)
+    while at + 3 < d.len() {
+        let end = next_mark(d, at + 3)
+        let last = end
+        while last > at + 3 && d[last - 1] == 0 { last -= 1 }
+        if last > at + 3 { out.push((at + 3, last)) }
+        at = end
+    }
+    out
+}
+
 priv fn read_piece(mut h: Headers, d: [u8]) -> Piece {
     match h.codec {
         .Mpeg2 => h.read_mpeg2(d), .Mpeg4 => read_mpeg4(d), .Vc1 => read_vc1(d),

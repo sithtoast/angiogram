@@ -2,6 +2,12 @@
 
 What's new in each version of Angiogram, newest first. **Breaking** marks what programs that use it have to change.
 
+## 0.8.0 (2026-12-30)
+
+- New: AMD's and Intel's chips on Linux also decode H.264 and HEVC, the latter with 8 and 10 bits. `open_decoder` uses them by itself, and `find_chips` lists them in `decodes`. Fedora's own drivers don't have these two. RPM Fusion's do.
+  - Interlaced H.264, and all that a chip can't do, is still decoded here.
+  - This was only tried with a made-up driver, which was told the same as by FFmpeg.
+
 ## 0.7.0 (2026-12-29)
 
 - New: AMD's and Intel's chips on Linux, through VA-API.

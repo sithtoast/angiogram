@@ -238,6 +238,8 @@ priv const VA_VP9_DEEP: i32 = 21
 priv const VA_H264: i32 = 6
 priv const VA_H264_HIGH: i32 = 7
 priv const VA_HEVC: i32 = 17
+/// And with 10 bits.
+priv const VA_HEVC_DEEP: i32 = 18
 /// To decode it.
 priv const VA_DECODE: i32 = 1
 /// To encode it, with more of the chip or less.
@@ -265,15 +267,16 @@ fn VaLink.encodes(l: VaLink, codec: Codec) -> Option<(i32, i32)> needs { Va } {
     .None
 }
 
-/// The kind of video that the card has to know to decode this, or `None` if it can't. So far that's only for VP9 and AV1.
+/// The kind of video that the card has to know to decode this, or `None` if it can't. So far that's for H.264, HEVC, VP9 and AV1.
 fn VaLink.decodes(l: VaLink, codec: Codec) -> Option<i32> needs { Va } {
-    let kind = match codec { .Av1 => VA_AV1, .Vp9 => VA_VP9, _ => return .None }
-    if l.can(kind, VA_DECODE) { .Some(kind) } else { .None }
+    let kinds: Vec<i32> = match codec { .Av1 => [VA_AV1], .Vp9 => [VA_VP9], .Hevc => [VA_HEVC], .H264 => [VA_H264_HIGH, VA_H264], _ => [] }
+    for kind in kinds { if l.can(kind, VA_DECODE) { return .Some(kind) } }
+    .None
 }
 
 /// Has the chip do something with a picture. Each of the `notes` is what it's told, and which kind of note that is; the one for the pieces of a
 /// coded picture has `pieces` of them. Answers 0 if it went well.
-fn VaLink.hand_over(l: VaLink, work: u32, picture: u32, notes: Vec<(i32, Vec<u8>)>, pieces: u64 = 1) -> i32 needs { Va } {
+fn VaLink.hand_over(l: VaLink, work: u32, picture: u32, notes: Vec<(i32, Vec<u8>)>, pieces: u64 = 1, slices: bool = false) -> i32 needs { Va } {
     if !(std.os.target() is .Linux) { return 1 }
     let all: Vec<u32> = []
     let code: i32 = 0
@@ -288,7 +291,11 @@ fn VaLink.hand_over(l: VaLink, work: u32, picture: u32, notes: Vec<(i32, Vec<u8>
     if code == 0 {
         code = Va.begin_picture(l.display, work, picture)
         if code == 0 {
-            code = Va.hand_over(l.display, work, listed(all), all.len().to_i32())
+            // With slices, first come the notes about the whole picture, by themselves.
+            let first: u64 = 0
+            if slices { while first < notes.len() && notes[first].0 != VA_PIECES { first += 1 } }
+            if first > 0 { code = Va.hand_over(l.display, work, listed(all[..first]), first.to_i32()) }
+            if code == 0 { code = Va.hand_over(l.display, work, listed(all[first..]), (all.len() - first).to_i32()) }
             // It has to end, even if it went wrong.
             let ended = Va.end_picture(l.display, work)
             if code == 0 { code = ended }
@@ -298,8 +305,9 @@ fn VaLink.hand_over(l: VaLink, work: u32, picture: u32, notes: Vec<(i32, Vec<u8>
     code
 }
 
-/// The kinds of notes for decoding: about the picture, about its pieces, and the pieces themselves.
+/// The kinds of notes for decoding: about the picture, how fine its coefficients are, about its pieces, and the pieces themselves.
 priv const VA_CODED: i32 = 0
+priv const VA_SCALES: i32 = 1
 priv const VA_PIECES: i32 = 4
 priv const VA_DATA: i32 = 5
 

@@ -1,0 +1,290 @@
+/// Reads only what comes before a picture's data, and writes it down as VA-API wants it. The chip does the rest.
+///
+/// The numbers for where things lie are those of `VAPictureParameterBufferHEVC`, `VAIQMatrixBufferHEVC` and `VASliceParameterBufferHEVC`.
+namespace angiogram.h265
+
+/// Keeps track of what pictures say and which are kept, without making them.
+struct Headers {
+    /// It only reads, and has no pictures itself.
+    priv reads: Decoder,
+    priv kept: Vec<Known> = [],
+    priv next: i32 = 0,
+}
+
+/// A picture that the chip has, and others can refer to.
+@derive(Copy)
+priv struct Known { id: i32, order: i32, long: bool, w: u64, h: u64, deep: i32 }
+
+/// One of those that a picture is told about: which, where it is in the order, and what it's for.
+@derive(Copy)
+priv struct Told { id: i32, order: i32, what: u64 }
+
+// What a picture is for: made long ago and kept, or before this one, after it, or kept for long, and used here.
+priv const LONG: u64 = 8
+priv const BEFORE: u64 = 16
+priv const AFTER: u64 = 32
+priv const LONG_USED: u64 = 64
+
+fn headers() -> Headers { Headers { reads: decoder() } }
+
+/// Forgets all pictures, to go on somewhere else.
+fn Headers.reset(mut r: Headers) {
+    r.reads.reset()
+    r.kept.clear()
+}
+
+/// Whether it's of a kind that isn't read here, and that chips can't do either.
+fn Headers.refuses(r: Headers) -> bool { r.reads.refused }
+
+/// What the chip has to do for a packet, and how much in it can't be used.
+fn Headers.steps(mut r: Headers, p: [u8]) -> (Vec<angiogram.VaStep>, u64) {
+    let out: Vec<angiogram.VaStep> = []
+    let wrong: u64 = 0
+    // Where each slice is that was taken, for each picture.
+    let places: Vec<Vec<(u64, u64)>> = []
+    r.reads.open = false
+    for (from, to) in angiogram.units(p) {
+        let kind: u8 = p[from] >> 1 & 63
+        let before: u64 = slices(r.reads)
+        let pictures: u64 = r.reads.jobs.len()
+        take_part(mut r.reads, p[from..to], 0)
+        if slices(r.reads) > before {
+            if r.reads.jobs.len() > pictures { places.push([]) }
+            let last: u64 = places.len() - 1
+            places[last].push((from, to))
+        } else if kind <= 21 && to > from + 2 && p[from] & 1 == 0 && p[from + 1] >> 3 == 0 && r.reads.started && !(r.reads.skipping && (kind == 8 || kind == 9)) { wrong += 1 }
+    }
+    let jobs: Vec<Job> = std.mem.replace(mut r.reads.jobs, [])
+    for i in 0..jobs.len() { if !r.step_for(jobs[i], places[i], mut out) { wrong += 1 } }
+    while jobs.try_pop() is .Some(j) { if r.reads.done.len() < 2 { r.reads.done.push(j) } }
+    (out, wrong)
+}
+
+priv fn slices(d: Decoder) -> u64 { let n: u64 = 0; for j in d.jobs { n += j.slices.len() }; n }
+
+/// How the numbers for brightness are meant, going by the last film that was told.
+fn Headers.light(r: Headers) -> angiogram.Light {
+    for f in r.reads.films { if f.ok { return match f.tone.curve { 16 => .Pq, 18 => .Hlg, _ => .Plain } } }
+    .Plain
+}
+
+priv fn bit(on: bool, at: u32) -> u64 { if on { 1u64 << at } else { 0 } }
+
+/// Numbers below 0, as they're written.
+@overflow(wrap)
+priv fn signed(v: i32) -> u64 { v.to_u32().to_u64() }
+
+/// Finds one that's kept, or else what comes closest to it, and whether that's the right one.
+@overflow(wrap)
+priv fn Headers.find(r: Headers, f: Film, order: i32, mask: i32, long: bool) -> (Option<u64>, bool) {
+    let best: Option<u64> = .None
+    let far: i32 = 0
+    for i in 0..r.kept.len() {
+        let k: Known = r.kept[i]
+        if k.w != f.w || k.h != f.h || k.deep != f.deep[0] { continue }
+        if k.order & mask == order && (long || !k.long) { return (.Some(i), true) }
+        let n: i32 = ((k.order & mask) - order).abs()
+        if best is .None || n < far { best = .Some(i); far = n }
+    }
+    (best, false)
+}
+
+/// Adds what the chip is told about a picture. False if something isn't there that it needs.
+@overflow(wrap)
+priv fn Headers.step_for(mut r: Headers, j: Job, places: Vec<(u64, u64)>, mut out: Vec<angiogram.VaStep>) -> bool {
+    let (f, y, w) = (j.film.clone(), j.style.clone(), j.whole)
+    let order: i32 = place(mut r.reads, j)
+    if w.fresh { r.kept.clear() }
+    let good: bool = true
+
+    // Which pictures there are from now on, first those that this one refers to.
+    let used: [Vec<Told>; 3] = [[], [], []]
+    let rest: Vec<Told> = []
+    let keeps: Vec<Known> = []
+    let lows: i32 = (1i32 << f.order_bits.to_i32()) - 1
+    for i in 0..w.long_count {
+        let from: i32 = if w.long_whole[i] { w.longs[i] + order - w.order_low } else { w.longs[i] }
+        let (at, right) = r.find(f, from, if w.long_whole[i] { -1 } else { lows }, true)
+        if !right && !w.long_used[i] { continue }
+        if !right { good = false }
+        let .Some(k) = at else { return false }
+        let one: Known = r.kept[k]
+        one.long = true
+        if right { keeps.push(one) }
+        let told: Told = Told { id: one.id, order: one.order, what: LONG | (if w.long_used[i] { LONG_USED } else { 0 }) }
+        if w.long_used[i] { used[2].push(told) } else { rest.push(told) }
+    }
+    for i in 0..std.num.min(w.set.count, 16) {
+        let from: i32 = order + w.set.far[i]
+        let (at, right) = r.find(f, from, -1, false)
+        if !right && !w.set.used[i] { continue }
+        if !right { good = false }
+        // Something else stands in for one that's lost, in its place.
+        let .Some(k) = at else { return false }
+        let one: Known = r.kept[k]
+        let first: bool = i < w.set.before
+        if right { keeps.push(one) }
+        let told: Told = Told { id: one.id, order: from, what: if !w.set.used[i] { 0 } else if first { BEFORE } else { AFTER } }
+        if w.set.used[i] { used[if first { 0 } else { 1u64 }].push(told) } else { rest.push(told) }
+    }
+    let all: Vec<Told> = []
+    let lists: [Vec<u64>; 2] = [[], []]
+    for (side, group) in [(0u64, 0u64), (1, 1), (2, 2)] {
+        for t in used[group] { lists[0].push(all.len()); all.push(t) }
+        if side == 1 {
+            // The other list begins with those after it.
+            for i in used[0].len()..all.len() { lists[1].push(i) }
+            for i in 0..used[0].len() { lists[1].push(i) }
+        }
+    }
+    for i in used[0].len() + used[1].len()..all.len() { lists[1].push(i) }
+    for t in rest { all.push(t) }
+    if all.len() > 15 { return false }
+
+    let id: i32 = r.next
+    r.next = if id > 2_000_000_000 { 0 } else { id + 1 }
+    let ids: Vec<i32> = []
+    for t in all { if !ids.contains(t.id) { ids.push(t.id) } }
+    r.kept = keeps
+    r.kept.push(Known { id, order, long: false, w: f.w, h: f.h, deep: f.deep[0] })
+
+    let d: Vec<u8> = Vec.filled(604, 0)
+    let spots: Vec<(u64, i32)> = [(0, id)]
+    angiogram.set32(mut d, 4, signed(order))
+    for i in 0..15u64 {
+        let at: u64 = 28 + i * 28
+        angiogram.set32(mut d, at, 0xffff_ffff)
+        angiogram.set32(mut d, at + 8, 1)
+        if i >= all.len() { continue }
+        spots.push((at, all[i].id))
+        angiogram.set32(mut d, at + 4, signed(all[i].order))
+        angiogram.set32(mut d, at + 8, all[i].what)
+    }
+    // There are two more things that it could be told, that no picture is made from two others and that none waits for another. FFmpeg
+    // never says so either, so no driver counts on it.
+    angiogram.set16(mut d, 448, f.w)
+    angiogram.set16(mut d, 450, f.h)
+    angiogram.set32(mut d, 452, (if f.grey { 0 } else { 1u64 }) | bit(f.plain, 3) | bit(f.scaled, 4) | bit(y.skips, 5) | bit(f.uneven, 6) | bit(f.strong, 7) | bit(y.hiding, 8) | bit(y.strict, 9) | bit(y.steps, 10)
+        | bit(y.weighted[0], 11) | bit(y.weighted[1], 12) | bit(y.exact, 13) | bit(y.tiles, 14) | bit(y.by_row, 15) | bit(y.across_slices, 16) | bit(y.across_tiles, 17) | bit(f.plain_kept, 18))
+    d[456] = (f.room - 1).to_u8()
+    for i in 0..2u64 { d[457 + i] = (f.deep[i] - 8).to_u8() }
+    if f.plain {
+        for i in 0..2u64 { d[459 + i] = (f.plain_deep[i] - 1).to_u8() }
+        d[465] = (f.plain_small - 3).to_u8()
+        d[466] = (f.plain_big - f.plain_small).to_u8()
+    }
+    d[461] = (f.small - 3).to_u8()
+    d[462] = (f.big - f.small).to_u8()
+    d[463] = (f.turn_small - 2).to_u8()
+    d[464] = (f.turn_big - f.turn_small).to_u8()
+    d[467] = f.deep_intra.to_u8()
+    d[468] = f.deep_inter.to_u8()
+    angiogram.set8(mut d, 469, signed(y.qp - 26))
+    d[470] = y.step_depth.to_u8()
+    for i in 0..2u64 { angiogram.set8(mut d, 471 + i, signed(y.colour[i])) }
+    d[473] = (y.shared - 2).to_u8()
+    if y.tiles {
+        let across: Vec<u64> = borders(y.columns, y.even, (f.w + (1u64 << f.big) - 1) >> f.big)
+        let down: Vec<u64> = borders(y.lines, y.even, (f.h + (1u64 << f.big) - 1) >> f.big)
+        if across.len() > 21 || down.len() > 23 { return false }
+        d[474] = (across.len() - 2).to_u8()
+        d[475] = (down.len() - 2).to_u8()
+        // An empty one can only come from damage.
+        for i in 1..across.len() { if across[i] == across[i - 1] { return false }; if i < 20 { angiogram.set16(mut d, 476 + (i - 1) * 2, across[i] - across[i - 1] - 1) } }
+        for i in 1..down.len() { if down[i] == down[i - 1] { return false }; if i < 22 { angiogram.set16(mut d, 514 + (i - 1) * 2, down[i] - down[i - 1] - 1) } }
+    }
+    let keyframe: bool = w.kind >= 16 && w.kind <= 23
+    angiogram.set32(mut d, 556, bit(y.reordered, 0) | bit(f.long, 1) | bit(f.traced, 2) | bit(y.start_told, 3) | bit(y.shown_told, 4) | bit(y.parts, 5) | bit(y.colour_told, 6) | bit(f.evened, 7)
+        | bit(y.smooth_told, 8) | bit(!y.smooth, 9) | bit(y.more, 10) | bit(keyframe, 11) | bit(w.kind == 19 || w.kind == 20, 12) | bit(keyframe, 13))
+    d[560] = (f.order_bits - 4).to_u8()
+    d[561] = f.sets.len().to_u8()
+    d[562] = f.long_lows.len().to_u8()
+    for i in 0..2u64 { d[563 + i] = (y.refs[i] - 1).to_u8() }
+    angiogram.set8(mut d, 565, signed(y.beta / 2))
+    angiogram.set8(mut d, 566, signed(y.clip / 2))
+    d[567] = y.extra.to_u8()
+    angiogram.set32(mut d, 568, w.set_bits)
+
+    let parts: Vec<angiogram.VaPart> = []
+    for i in 0..j.slices.len() {
+        let h: Head = j.slices[i].head.clone()
+        if h.kind != I && lists[0].is_empty() { return false }
+        parts.push(angiogram.VaPart { about: part_for(f, y, j.slices[i], h, lists, i + 1 == j.slices.len(), places[i]), spots: [], from: places[i].0, to: places[i].1 })
+    }
+    out.push(angiogram.VaStep {
+        about: move d, spots: move spots, scales: if f.scaled { scales_for(if y.own_scales { y.scales } else { f.scales }) } else { [] }, parts: move parts, id, keeps: move ids, first: w.fresh, shown: w.shown,
+        x: f.cut[0], y: f.cut[2], w: f.w - f.cut[0] - f.cut[1], h: f.h - f.cut[2] - f.cut[3], most: [f.w, f.h], deep: f.deep[0].to_u64(), dot: [f.wide.to_u64(), f.high.to_u64()],
+        // The kinds that all chips know, which are "Main" and "Main 10".
+        good: !f.grey && f.deep[0] == f.deep[1] && f.deep[0] <= 10 && !(f.turned || f.skip_odds || f.run_known || f.run_told || f.unsoftened || f.fine || f.learning)
+            && y.skip_size == 2 && y.shifts.is_empty() && y.even_scale == [0, 0],
+    })
+    good
+}
+
+/// What the chip is told about a slice, or about a part of one.
+@overflow(wrap)
+priv fn part_for(f: Film, y: Style, s: Slice, h: Head, lists: [Vec<u64>; 2], last: bool, place: (u64, u64)) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(264, 0)
+    angiogram.set32(mut d, 0, place.1 - place.0)
+    // Its first two bytes aren't among those that were read.
+    angiogram.set32(mut d, 12, s.at + 2)
+    angiogram.set32(mut d, 16, h.first)
+    for l in 0..2u64 {
+        for i in 0..15u64 {
+            let there: bool = h.kind != I && (l == 0 || h.kind == B) && i < h.refs[l]
+            let k: u64 = if h.changed[l] { h.entries[l * 16 + i].to_u64() } else { i }
+            d[20 + l * 15 + i] = if there { lists[l][k % lists[l].len()].to_u8() } else { 255 }
+        }
+    }
+    let other: bool = h.kind == P && h.start_kind == 2 || h.kind == B && h.start_kind == 1
+    angiogram.set32(mut d, 52, bit(last, 0) | bit(h.part, 1) | h.kind.to_u64() << 2 | bit(h.evened[0], 6) | bit(h.evened[1], 7) | bit(h.still_second, 8) | bit(other, 9) | bit(h.traced, 10)
+        | bit(!h.smooth, 11) | bit(h.trace_list == 0, 12) | bit(h.across, 13))
+    d[56] = if h.traced { h.trace_ref.to_u8() } else { 255 }
+    for l in 0..2u64 { d[57 + l] = if h.refs[l] > 0 && h.kind != I { (h.refs[l] - 1).to_u8() } else { 0 } }
+    angiogram.set8(mut d, 59, signed(h.qp - y.qp))
+    for i in 0..2u64 { angiogram.set8(mut d, 60 + i, signed(h.colour[i] - y.colour[i])) }
+    if h.smooth { angiogram.set8(mut d, 62, signed(h.beta / 2)); angiogram.set8(mut d, 63, signed(h.clip / 2)) }
+    if h.weighted && h.weights.len() == 32 {
+        d[64] = h.weight_bits[0].to_u8()
+        if !f.grey { angiogram.set8(mut d, 65, signed(h.weight_bits[1] - h.weight_bits[0])) }
+        for l in 0..(if h.kind == B { 2u64 } else { 1 }) {
+            let at: u64 = 66 + l * 90
+            for i in 0..std.num.min(h.refs[l], 15) {
+                let one: Weight = h.weights[l * 16 + i]
+                angiogram.set8(mut d, at + i, signed(one.by[0] - (1 << h.weight_bits[0])))
+                angiogram.set8(mut d, at + 15 + i, signed(one.plus[0] >> (f.deep[0] - 8)))
+                for k in 1..3u64 {
+                    angiogram.set8(mut d, at + 30 + i * 2 + k - 1, signed(one.by[k] - (1 << h.weight_bits[1])))
+                    angiogram.set8(mut d, at + 60 + i * 2 + k - 1, signed(one.plus[k] >> (f.deep[1] - 8)))
+                }
+            }
+        }
+    }
+    d[246] = (5 - h.merges).to_u8()
+    d
+}
+
+/// How finely coefficients are stored, row by row. `s` has a number for each coefficient.
+priv fn scales_for(s: Vec<u8>) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(1016, 0)
+    if s.len() < SCALES_SIZE { return d }
+    let to: u64 = 0
+    for size in 0..4u64 {
+        let n: u64 = 4u64 << size
+        let whole: u64 = if size == 0 { 16 } else { 64 }
+        let side: u64 = if size == 0 { 4 } else { 8 }
+        let cell: u64 = n / side
+        // Of the largest, there are only two kinds.
+        for kind in 0..(if size == 3 { 2u64 } else { 6 }) {
+            let from: u64 = SCALES_AT[size] + kind * (if size == 3 { 3 } else { 1 }) * n * n
+            for i in 0..whole {
+                // The first number of large ones is another, and what it would be is right next to it.
+                d[to + i] = s[from + i / side * cell * n + i % side * cell + cell - 1]
+            }
+            if size == 2 { d[992 + kind] = s[from] }
+            if size == 3 { d[998 + kind] = s[from] }
+            to += whole
+        }
+    }
+    d
+}

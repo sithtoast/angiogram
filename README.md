@@ -1,12 +1,12 @@
 # Angiogram
 
-Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no FFmpeg in it, and the only C passes calls on to the video chip's driver on Linux, as Blood can't call what it only finds at run time. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or on Linux through NVIDIA's driver (NVDEC and NVENC), or through VA-API for AMD's and Intel's chips, which so far only decode AV1 and VP9. Programs don't have to know which.
+Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no FFmpeg in it, and the only C passes calls on to the video chip's driver on Linux, as Blood can't call what it only finds at run time. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or on Linux through NVIDIA's driver (NVDEC and NVENC), or through VA-API for AMD's and Intel's chips. Programs don't have to know which.
 
 | | On a Mac | On Linux with an NVIDIA chip | On Linux without one |
 |---|---|---|---|
-| Decoding H.264 | The chip, or the decoder here | The chip, or the decoder here | The decoder here |
+| Decoding H.264 | The chip, or the decoder here | The chip, or the decoder here | [The chip](#amds-and-intels-chips), or the decoder here |
 | Decoding interlaced H.264 | The decoder here | The chip, or the decoder here | The decoder here |
-| Decoding HEVC | The chip, or macOS's own decoder | The chip | Only [by itself](#the-decoders-by-themselves) |
+| Decoding HEVC | The chip, or macOS's own decoder | The chip | [The chip](#amds-and-intels-chips), or else only [by itself](#the-decoders-by-themselves) |
 | Decoding MPEG-2 | macOS's own decoder | The chip | Not possible |
 | Decoding MPEG-4 (Xvid, DivX) | The decoder here | The chip, or the decoder here | The decoder here |
 | Decoding VC-1 (Blu-ray, HD DVD) | The decoder here | The chip, or the decoder here | The decoder here |
@@ -39,6 +39,7 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 | Encoding pictures that are on the card | Yes, also a real screen of 3840 by 1080 with 10 bits | Yes, with 8 bits. No screen was on it |
 | Encoding H.264 and HEVC, with RPM Fusion's drivers | Yes, also a real screen with 10 bits: 3840 by 1080, and with HEVC also 7680 by 2160 | Yes, with 8 bits. No screen was on it |
 | Decoding AV1 and VP9 | Yes: 24 films, with the very same pictures as the decoder here | Yes, the same |
+| Decoding H.264 and HEVC, with RPM Fusion's drivers | Not yet, only with the made-up driver | Not yet, only with the made-up driver |
 
 A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
 
@@ -61,7 +62,7 @@ build/decode < in.ts | build/encode out.h264 6000000
 To add it to a package of yours:
 
 ```sh
-blood pkg add github:sithtoast/angiogram@v0.7.0 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
+blood pkg add github:sithtoast/angiogram@v0.8.0 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
   --allow-callback angiogram_nvidia_header --allow-callback angiogram_nvidia_coded --allow-callback angiogram_nvidia_shown
 ```
 
@@ -70,7 +71,7 @@ Blood refuses to add it without those: they allow its calls to macOS and to the 
 ```blood
 deps: [Dep {
     name: "angiogram"
-    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.7.0" }
+    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.8.0" }
     allow_ffi: true
     allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"]
 }]
@@ -163,7 +164,13 @@ while e.take()? is .Some(p) { send(p.data, p.key) }
 - The card itself brings shared pictures into the colours of `Options`. They can have red, green and blue with 8 bits (`XR24`, `AR24`, `XB24`, `AB24`) or 10 (`XR30` and so on), or be `NV12` or `P010`. HDR isn't turned into plain colour.
 - Fedora builds Intel's driver without the part that changes colours. The encoder then gets shared pictures as they are, which only works with 8 bits of red, green and blue, and with `Hd`. Others fail at `push_shared`: use `push` for them, or Intel's full driver. For HEVC, the chip then mixes the colours of `XR24` and `AR24` in the older way, that of `Sd`. The video says so, and players go by that.
 
-They also decode AV1 and VP9 with 4:2:0 and 8 or 10 bits, if the driver offers it. `open_either` is best for that: where the chip can't do a video, or stops doing it, the decoder here goes on from the last keyframe. Each packet is decoded when it's pushed, and its picture is copied to the computer's memory. Film grain is added by the chip.
+They also decode H.264, HEVC, AV1 and VP9, if the driver offers it. Each packet is decoded when it's pushed, and its picture is copied to the computer's memory.
+
+- `open_either` is best for AV1 and VP9, with 8 or 10 bits: where the chip can't do a video, or stops doing it, the decoder here goes on from the last keyframe. Film grain is added by the chip.
+- H.264 has 8 bits and whole pictures. The decoder here does interlaced ones, and all others if the chip can't. Nobody has to notice.
+- HEVC is for Main and Main 10. `open_decoder` fails if the chip can't do it, or if the video has more colours or bits. `angiogram.h265` decodes it without one.
+- With Fedora's own drivers, neither H.264 nor HEVC is there: see above.
+- For H.264 and HEVC, this was only tried with a made-up driver so far. It's told the same as FFmpeg tells it, number by number.
 
 ### MPEG-4
 
@@ -248,7 +255,7 @@ while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
 - MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.
 - VC-1 of the Simple and Main Profile, which is WMV3 in `.wmv` files. VC-1 can also ask for a picture to be stretched, or for only a part of it to be shown. That's ignored.
 - Encode pictures that are on the graphics chip without copying them, but for AMD's and Intel's on Linux.
-- Decode H.264, HEVC and the older kinds with AMD's or Intel's chips.
+- Decode interlaced H.264, MPEG-2, MPEG-4, VC-1 and VP8 with AMD's or Intel's chips.
 
 ## Licence
 
@@ -280,5 +287,11 @@ test/va/check.py arm64 build/linux build/va
 ```
 
 With `decoding` or `encoding` after that, it's only that half. What the driver is told to decode is compared with what FFmpeg reads in the same film.
+
+For H.264 and HEVC, `sliced.py` has FFmpeg itself decode the same films with the made-up driver, and compares all that both tell it. That needs an image with an FFmpeg that knows VA-API. Jellyfin's has one:
+
+```sh
+FFMPEG_IMAGE=jellyfin/jellyfin:latest test/va/sliced.py build/linux build/va
+```
 
 On a PC, `sudo ./card` (or `sudo ./card hevc` for only one kind) says what its cards made of test pictures and of the screen, and how long it took. `test/va/films.py build/linux/card` puts films behind it, which it then also decodes with each card, and compares with the decoders here.
