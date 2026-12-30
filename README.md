@@ -39,7 +39,7 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 | Encoding pictures that are on the card | Yes, also a real screen of 3840 by 1080 with 10 bits | Yes, with 8 bits. No screen was on it |
 | Encoding H.264 and HEVC, with RPM Fusion's drivers | Yes, also a real screen with 10 bits: 3840 by 1080, and with HEVC also 7680 by 2160 | Yes, with 8 bits. No screen was on it |
 | Decoding AV1 and VP9 | Yes: 24 films, with the very same pictures as the decoder here | Yes, the same |
-| Decoding H.264 and HEVC, with RPM Fusion's drivers | Not yet, only with the made-up driver | Not yet, only with the made-up driver |
+| Decoding H.264 and HEVC, with RPM Fusion's drivers | Yes: 17 films, HEVC also with 10 bits, with the very same pictures as the decoders here | Yes, the same |
 
 A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
 
@@ -170,7 +170,7 @@ They also decode H.264, HEVC, AV1 and VP9, if the driver offers it. Each packet 
 - H.264 has 8 bits and whole pictures. The decoder here does interlaced ones, and all others if the chip can't. Nobody has to notice.
 - HEVC is for Main and Main 10. `open_decoder` fails if the chip can't do it, or if the video has more colours or bits. `angiogram.h265` decodes it without one.
 - With Fedora's own drivers, neither H.264 nor HEVC is there: see above.
-- For H.264 and HEVC, this was only tried with a made-up driver so far. It's told the same as FFmpeg tells it, number by number.
+- A picture of 1920 by 1080 in H.264 or HEVC took both of the cards above 3 to 4 ms, with the copy, and one of 3840 by 2160 in HEVC with 10 bits 15 to 18 ms.
 
 ### MPEG-4
 

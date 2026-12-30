@@ -15,6 +15,7 @@ fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
 fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 }
 fn ms(us: u64) -> str { let t = (us + 5) / 10; "${t / 100}.${t / 10 % 10}${t % 10}" }
 
+fn average(v: Vec<u64>) -> str { let all: u64 = 0; for t in v { all += t }; "${ms(all / std.num.max(v.len(), 1))} ms" }
 /// The middle one and the slowest.
 fn times(v: Vec<u64>) -> str { if v.is_empty() { return "never" }; let s = v.clone(); s.sort(); "${ms(s[s.len() / 2])} ms, at worst ${ms(s[s.len() - 1])}" }
 
@@ -458,7 +459,8 @@ fn try_sliced(card: u64, codec: angiogram.Codec, name: str, file: Vec<u8>, mut b
         for i in 0..many { let most = apart_by(here[i], there[i]); if most > 0 { wrong.push(i); far = std.num.max(far, most) } }
         let good = wrong.is_empty() && many == film.len() && here.len() == there.len()
         let how = if good { "all ${many} pictures are the same as here" } else { "${wrong.len()} of ${there.len()} pictures aren't the same as the ${here.len()} here, by up to $far of 255. The first are ${first(wrong)}" }
-        say("${verdict(good, mut bad)} $name: $how; ${times(each)}, and here ${times(slow)}")
+        // The decoder for HEVC here takes many packets, and then makes all of their pictures at once.
+        say("${verdict(good, mut bad)} $name: $how; ${times(each)}, and here ${average(slow)} on average")
     } catch { angiogram.Error { what, code } => { say("BAD  $name: $what ($code)"); bad += 1 } }
 }
 /// All pictures of a film, made here, and how long each packet took.
@@ -483,7 +485,8 @@ fn sliced_here(codec: angiogram.Codec, film: Vec<Vec<u8>>, deep: bool) -> (Vec<V
             } else if !hevc.exactly(mut one) { break }
             out.push(paired(one, deep))
         }
-        if i < film.len() { each.push(now() - begun) }
+        // What's still to be done at the end belongs to the last packet.
+        if i < film.len() { each.push(now() - begun) } else if i > 0 { each[i - 1] += now() - begun }
     }
     (out, each)
 }
