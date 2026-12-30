@@ -515,6 +515,10 @@ pub fn Decoder.take(mut d: Decoder) -> Option<Picture> needs { Chip } fails { Er
     .Some(read?)
 }
 
+/// Hands back a picture that isn't needed any more, so that a later one gets its memory. Nobody has to, but new memory for each picture takes
+/// much of the time that a 4K film needs. So far, only Windows' graphics cards make use of it.
+pub fn Decoder.reuse(mut d: Decoder, move p: Picture) { if !d.dx.is_empty() { d.dx[0].reuse(move p) } }
+
 /// Like `take`, but gives the picture where its maker has it, without copying. It fails for pictures that are only here as a copy, such as those from the decoders here, and those are still there to `take`.
 pub fn Decoder.take_raw(mut d: Decoder) -> Option<RawPicture> needs { Chip } fails { Error } {
     if d.held.len() == 0 || (d.held[0].turn == d.turn && d.held[0].at > d.safe) { return .None }

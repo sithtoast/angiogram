@@ -34,9 +34,7 @@ fn Headers.steps(mut r: Headers, p: [u8]) -> (Vec<angiogram.VaStep>, u64) {
 }
 
 /// The beginning of a packet, with some zeros behind a short one: what reads it takes the last few bytes for zeros otherwise, and the picture is lost.
-/// So far that's only for Windows. The chips on Linux lose such a picture.
 priv fn with_room(p: [u8]) -> Vec<u8> {
-    if !(std.os.target() is .Windows) { return p.to_vec() }
     let d: Vec<u8> = p[..std.num.min(p.len(), 512)].to_vec()
     if p.len() < 512 { d.push_bytes([0u8; 16]) }
     d

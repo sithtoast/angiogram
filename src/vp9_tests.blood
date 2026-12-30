@@ -94,6 +94,8 @@ test "what a chip gives with more bits or for HDR is brought down just as pictur
     provide { std.tasks.PoolTasks } {
         // An odd size, with a column and a row more than what's shown.
         let (w, h, wide, high) = (45u64, 67u64, 46u64, 68u64)
+        // What's left of the last one in there does no harm, and neither does another size.
+        let (y, c): (Vec<i16>, Vec<i16>) = ([7, 7, 7], [])
         for (deep, curve, tone) in [(10i32, 2u32, 2u32), (10, 16, 5), (12, 18, 5), (12, 2, 2), (8, 2, 5), (8, 16, 5)] {
             let f = Frame { kind: Kind { w, h, deep }, stride: wide, rows: high, tone, y: Vec.filled(wide * high, 0), c: Vec.filled(wide * high / 2, 0) }
             let raw = std.bytes.Bytes.zeroed(wide * high * 3 / 2 * (if deep > 8 { 2 } else { 1 }))
@@ -108,8 +110,60 @@ test "what a chip gives with more bits or for HDR is brought down just as pictur
             let (s, t) = (angiogram.h265.shades(), angiogram.h265.shades())
             let (want, got) = (angiogram.h264.Picture {}, angiogram.h264.Picture {})
             show(mut f, curve, mut s, mut want)
-            angiogram.bring_down(raw, wide, high, w, h, deep > 8, deep.to_u64(), angiogram.Tones { curve, matrix: MIXES[tone.to_u64()] }, mut t, mut got)
+            angiogram.bring_down(raw, wide, high, w, h, deep > 8, deep.to_u64(), angiogram.Tones { curve, matrix: MIXES[tone.to_u64()] }, mut t, mut got, mut y, mut c)
             assert got.w == w && got.h == h && got.y == want.y && got.u == want.u && got.v == want.v
+        }
+    }
+}
+
+/// A keyframe and three pictures after it that are hardly there, from FFmpeg.
+priv fn brief() -> Vec<Vec<u8>> {
+    [
+        b"\x82\x49\x83\x42\x00\x03\xf0\x03\xf6\x00\x38\x24\x1c\x18\x42\x00\x00\x30\x60\x00\x00\x13\xb9\xf6\x00\x00\x00".to_vec(),
+        b"\x86\x00\x40\x92\x9c\x00\x49\x40\x00\x03\x20\x00\x00\x54\x70".to_vec(),
+        b"\x86\x00\x40\x92\x9c\x00\x53\xc0\x00\x03\x20\x00\x00\x54\x70".to_vec(),
+        b"\x86\x00\x40\x92\x9c\x00\x52\x40\x00\x03\x20\x00\x00\x54\x70".to_vec(),
+    ]
+}
+
+test "a chip is told about very short packets too" {
+    let r: Headers = headers()
+    for p in brief() {
+        let (steps, wrong) = r.steps(p)
+        assert wrong == 0 && steps.len() == 1
+        assert steps[0].shown && steps[0].w == 64 && steps[0].h == 64 && steps[0].to == p.len()
+    }
+    // One that's cut off is still damage.
+    let (none, wrong) = r.steps(brief()[1][0..9])
+    assert none.is_empty() && wrong == 1
+}
+
+test "pictures that are handed back leave nothing in later ones, whatever their size" {
+    provide { angiogram.Chip, std.tasks.PoolTasks } {
+        let d = angiogram.open_either(.Vp9, 2, 2, false) ?? { assert false; return }
+        defer d.close()
+        let at: i64 = 0
+        for round in 0..3u64 {
+            for film in [given(), brief()] {
+                let v: Decoder = decoder(2)
+                for one in film { v.decode(one, 0) }
+                v.end()
+                let p = angiogram.h264.Picture {}
+                let seen: u64 = 0
+                for i in 0..film.len() + 1 {
+                    if i < film.len() { d.push(film[i], at); at += 3000 } else { d.finish() }
+                    while d.take() is .Some(q) {
+                        seen += 1
+                        assert v.picture(mut p).is_some()
+                        assert q.width == p.w && q.height == p.h && q.pixels.len() == p.w * p.h + p.u.len() * 2
+                        assert q.pixels.view_range(0, p.w * p.h) == p.y[..]
+                        for i in 0..p.u.len() { assert q.pixels.byte(p.w * p.h + i * 2) == p.u[i] && q.pixels.byte(p.w * p.h + i * 2 + 1) == p.v[i] }
+                        for i in 0..q.pixels.len() { q.pixels.set(i, 85) }
+                        d.reuse(move q)
+                    }
+                }
+                assert seen == film.len()
+            }
         }
     }
 }

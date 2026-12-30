@@ -35,6 +35,8 @@ linear struct DxDecoder {
     damaged: u64,
     /// Whether nobody knows what's left in the chip from pictures that need others: from before this film, or since its last keyframe.
     used: bool,
+    /// The memory of pictures that nobody needs any more.
+    spare: Vec<std.bytes.Bytes>,
 }
 
 /// What a card that can't do it is missing.
@@ -49,7 +51,7 @@ priv fn dx_decoder(codec: Codec, deep: bool, as_is: bool, card: u64) -> DxDecode
         if l.decodes(codec) {
             return DxDecoder {
                 link: l, codec, deep, as_is, av1: angiogram.av1.headers(), vp9: angiogram.vp9.headers(), h264: angiogram.h264.headers(), h265: angiogram.h265.headers(),
-                work: 0, pictures: [], copy: 0, views: [], sizes: [], room: [0; 2], bits: 0, grains: false, kept: [.None; 8], held: [], dot: [1; 2], count: 0, damaged: 0, used: true,
+                work: 0, pictures: [], copy: 0, views: [], sizes: [], room: [0; 2], bits: 0, grains: false, kept: [.None; 8], held: [], dot: [1; 2], count: 0, damaged: 0, used: true, spare: [],
             }
         }
         if why is .None { why = .Some(dx_cannot(l)) }
@@ -313,7 +315,7 @@ fn DxDecoder.copy_out(mut d: DxDecoder, n: u64, at: i64) -> Picture needs { Dx }
     let (w, h, x, top) = (d.sizes[n][0], d.sizes[n][1], d.sizes[n][2], d.sizes[n][3])
     let (wide, high) = ((w + 1) / 2 * 2, (h + 1) / 2 * 2)
     let row = wide * size
-    let raw = std.bytes.Bytes.zeroed(row * high * 3 / 2)
+    let raw = memory_for(mut d.spare, row * high * 3 / 2)
     // Both parts have rows of the same length here, and the second one has half as many.
     for part in 0..2u64 {
         // Colours are for two rows and two dots each, so their first number is as far to the right as that of the brightness.
@@ -331,6 +333,8 @@ fn DxDecoder.copy_out(mut d: DxDecoder, n: u64, at: i64) -> Picture needs { Dx }
         width: w, height: h, at, interlaced: false, top_first: true, dot_w: d.dot[0], dot_h: d.dot[1], deep: d.deep, light: d.light(),
     }
 }
+
+fn DxDecoder.reuse(mut d: DxDecoder, move p: Picture) { keep_memory(mut d.spare, move p) }
 
 /// What the pictures' numbers mean, as far as they say it.
 fn DxDecoder.light(d: DxDecoder) -> Light { match d.codec { .Av1 => d.av1.light(), .Hevc => d.h265.light(), _ => .Plain } }

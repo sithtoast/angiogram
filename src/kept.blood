@@ -11,6 +11,21 @@ struct Kept {
     lost: bool = false,
 }
 
+/// The memory of so many pictures is kept that nobody needs any more.
+priv const MOST_SPARE: u64 = 4
+
+/// `n` bytes for a picture, which has to fill them all: those of an earlier one can still be in there.
+fn memory_for(mut spare: Vec<std.bytes.Bytes>, n: u64) -> std.bytes.Bytes {
+    // Those of another size are from before a change.
+    while !spare.is_empty() { let b = spare.pop() ?? break; if b.len() == n { return b } }
+    std.bytes.Bytes.zeroed(n)
+}
+
+fn keep_memory(mut spare: Vec<std.bytes.Bytes>, move p: Picture) {
+    let Picture { pixels, .. } = move p
+    if spare.len() < MOST_SPARE { spare.push(move pixels) }
+}
+
 /// The most bytes it remembers. That's half a minute of a film in 4K.
 priv const MOST_KEPT: u64 = 134217728
 

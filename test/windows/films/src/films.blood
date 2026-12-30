@@ -125,13 +125,13 @@ fn Sum.add(mut s: Sum, far: u64, n: u64) {
 }
 
 /// Compares pictures in their order, or without `timed` each with its own, wherever that is. Those without one stay until the end.
-fn pair(mut there: Vec<(angiogram.Picture, u64)>, mut mine: Vec<Vec<u8>>, timed: bool, over: bool, mut s: Sum) {
+fn pair(mut there: Vec<(angiogram.Picture, u64)>, mut mine: Vec<Vec<u8>>, timed: bool, over: bool, mut s: Sum, mut done: Vec<angiogram.Picture>) {
     if !timed {
         let i: u64 = 0
         while i < there.len() {
             let found = false
             for k in 0..mine.len() { if same(there[i].0, mine[k]) { found = true; let _ = mine.remove(k) ?? return; break } }
-            if found { let _ = there.remove(i) ?? return; s.same += 1 } else { i += 1 }
+            if found { let (a, _) = there.remove(i) ?? return; done.push(a); s.same += 1 } else { i += 1 }
         }
         if !over { return }
     }
@@ -139,6 +139,7 @@ fn pair(mut there: Vec<(angiogram.Picture, u64)>, mut mine: Vec<Vec<u8>>, timed:
         let (a, n) = there.remove(0) ?? return
         let b = mine.remove(0) ?? return
         s.add(apart(a, b), n)
+        done.push(a)
     }
 }
 
@@ -149,6 +150,7 @@ fn sliced(card: u64, f: Film, d: [u8], deep: bool, mut s: Sum) -> bool needs { a
     let h = here(f.codec)
     let there: Vec<(angiogram.Picture, u64)> = []
     let mine: Vec<Vec<u8>> = []
+    let done: Vec<angiogram.Picture> = []
     let count: u64 = 0
     for i in 0..f.packets.len() + 1 {
         let begun = now()
@@ -165,7 +167,8 @@ fn sliced(card: u64, f: Film, d: [u8], deep: bool, mut s: Sum) -> bool needs { a
         } else if f.codec == .H264 { h.h264.end() } else { h.hevc.end() }
         loop { let one: Vec<u8> = []; if !h.next(mut one) { break }; mine.push(paired(one, deep)) }
         s.here += now() - then
-        pair(mut there, mut mine, f.timed, i == f.packets.len(), mut s)
+        pair(mut there, mut mine, f.timed, i == f.packets.len(), mut s, mut done)
+        while !done.is_empty() { c.reuse(done.pop() ?? break) }
     }
     s.missing += there.len() + mine.len()
     s.damaged = c.damaged()
@@ -196,7 +199,7 @@ fn free(card: u64, f: Film, d: [u8], deep: bool, mut s: Sum) -> bool needs { ang
             let b = mine.remove(0) ?? return false
             let n = a.pixels.len()
             if n != b.pixels.len() || a.width != b.width { s.add(65535, s.same + s.other); continue }
-            if a.pixels.view_range(0, n) == b.pixels.view_range(0, n) { s.add(0, 0); continue }
+            if a.pixels.view_range(0, n) == b.pixels.view_range(0, n) { s.add(0, 0); c.reuse(a); continue }
             let most: u8 = 0
             for k in (if a.deep { 1u64 } else { 0 })..n { let (x, y) = (a.pixels.byte(k), b.pixels.byte(k)); most = std.num.max(most, if x > y { x - y } else { y - x }) }
             s.add(most.to_u64(), s.same + s.other)
@@ -230,6 +233,7 @@ fn Either.take(mut e: Either) -> Option<angiogram.Picture> needs { angiogram.Chi
     if e.one.is_empty() { return e.free[0].take() }
     try { e.one[0].take()? } catch { angiogram.Error { .. } => .None }
 }
+fn Either.reuse(mut e: Either, move p: angiogram.Picture) { if e.one.is_empty() { e.free[0].reuse(move p) } else { e.one[0].reuse(move p) } }
 fn Either.finish(mut e: Either) needs { angiogram.Chip, std.tasks.Tasks } { if e.one.is_empty() { e.free[0].finish() } else { e.one[0].finish() } }
 fn Either.restart(mut e: Either) needs { angiogram.Chip } { if e.one.is_empty() { e.free[0].restart() } else { e.one[0].restart() } }
 fn Either.uses_chip(e: Either) -> bool needs { angiogram.Chip } { if e.one.is_empty() { e.free[0].uses_chip() } else { e.one[0].uses_chip() } }
@@ -314,11 +318,12 @@ fn part(mut c: Either, f: Film, d: [u8], all: Vec<(i64, Vec<u8>)>, from: u64, to
         while c.take() is .Some(p) {
             if p.at <= last { r.turned += 1 }
             last = p.at
-            if p.at < least { continue }
+            if p.at < least { c.reuse(p); continue }
             seen.push(p.at)
             let found = false
             for (at, want) in all { if at == p.at { found = true; if apart(p, want) == 0 { r.same += 1 } else { r.other += 1; if r.first.len() < 8 { r.first.push(at / 3000) } } } }
             if !found { r.extra += 1 }
+            c.reuse(p)
         }
     }
     if over { for i in first..to { let at = f.moment(i); if at < least || seen.contains(at) { continue }; for (t, _) in all { if t == at { r.missing += 1 } } } }
