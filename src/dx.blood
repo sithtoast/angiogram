@@ -91,7 +91,11 @@ struct DxLink {
     /// `DX_ROOM` bytes that Windows can be told addresses in.
     room: u64,
     card: u64,
+    /// The number that the card's maker has everywhere.
+    maker: u32,
 }
+
+priv const DX_AMD: u32 = 0x1002
 
 priv const DX_ROOM: u64 = 4096
 /// Cards are numbered from 1 on, in the order that Windows has them in.
@@ -187,7 +191,7 @@ priv fn dx_link(card: u64) -> DxLink needs { Dx } fails { Error } {
     if !(std.os.target() is .Windows) { fail Error { what: "this needs Windows" } }
     let room = Dx.room(1, DX_ROOM)
     if room == 0 { fail Error { what: "there's no memory left" } }
-    let l = DxLink { device: 0, context: 0, video: 0, video_context: 0, room, card }
+    let l = DxLink { device: 0, context: 0, video: 0, video_context: 0, room, card, maker: 0 }
     dx_put_id(room, DX_LIST_ID)
     let code = Dx.new_list(room, room + 16)
     if code < 0 { l.close(); fail Error { what: "Windows doesn't tell which graphics cards there are", code } }
@@ -196,6 +200,7 @@ priv fn dx_link(card: u64) -> DxLink needs { Dx } fails { Error } {
     dx_release(list)
     if code < 0 { l.close(); fail Error { what: "there's no graphics card with the number $card", code } }
     let one = dx_number(room + 24)
+    if dx_call(one, DX_ABOUT_CARD, room + 64) >= 0 { l.maker = get32(dx_bytes(room + 64, 312), 256) }
     // 2048 asks for one that knows video, and 7 is the version of Direct3D 11's definitions.
     code = Dx.new_device(one, 0, 0, 2048, 0, 0, 7, room + 32, 0, room + 40)
     dx_release(one)

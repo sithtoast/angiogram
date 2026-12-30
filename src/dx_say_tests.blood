@@ -1,0 +1,23 @@
+namespace angiogram
+
+test "the grey film is right for each size" {
+    provide { std.tasks.PoolTasks } {
+        for (across, down) in [(4u64, 2u64), (9, 7), (120, 68), (256, 256)] {
+            let d = angiogram.h264.decoder()
+            let p = angiogram.h264.Picture {}
+            let count: u64 = 0
+            for one in dx_grey(across, down) {
+                for (from, to) in units(one) { d.decode_part(one[from..to], count) }
+            }
+            d.end()
+            while d.picture(mut p) is .Some(_) {
+                count += 1
+                assert p.y.len() == across * down * 256 && p.u.len() == across * down * 64
+                for v in p.y { assert v == 128 }
+                for v in p.u { assert v == 128 }
+                for v in p.v { assert v == 128 }
+            }
+            assert count == 3
+        }
+    }
+}

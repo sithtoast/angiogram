@@ -2,7 +2,9 @@
 ///
 ///   films                          which cards there are, and what they decode
 ///   films CARD FILE...             with the card that has this number, or 0 for the first that can do it
-///   films CARD deep FILE...       the same with 10 bits for each number, until `flat` comes
+///   films CARD deep FILE...        the same with 10 bits for each number, until `flat` comes
+///   films CARD again FILE...       jumps around in the films instead, until `through` comes
+///   films CARD broken FILE...      damages them in some ways, and sees whether they're right again afterwards
 ///
 /// It says "ok", or "left" where the chip leaves it to the decoder here, "none" where neither can, "hurt" where something in the film can't be used,
 /// "lost" where all are the same but one of the two leaves some out, and "BAD" or "FAIL" where something is wrong.
@@ -204,6 +206,185 @@ fn free(card: u64, f: Film, d: [u8], deep: bool, mut s: Sum) -> bool needs { ang
     c.uses_chip()
 }
 
+/// Any of the two ways to have a film decoded, so that jumps and damage can be tried the same way with both.
+struct Either { one: Vec<angiogram.Decoder>, free: Vec<angiogram.EitherDecoder> }
+
+fn begin(card: u64, f: Film, deep: bool, chip: bool) -> Either needs { angiogram.Chip } fails { angiogram.Error } {
+    if f.codec == .H264 || f.codec == .Hevc {
+        let c = angiogram.open_decoder(f.codec, chip, deep, card)?
+        let one = Vec.new_linear<angiogram.Decoder>()
+        one.push(move c)
+        return Either { one: move one, free: Vec.new_linear<angiogram.EitherDecoder>() }
+    }
+    let c = angiogram.open_either(f.codec, 2, 2, chip, deep, card)?
+    let free = Vec.new_linear<angiogram.EitherDecoder>()
+    free.push(move c)
+    Either { one: Vec.new_linear<angiogram.Decoder>(), free: move free }
+}
+/// Says whether it was taken.
+fn Either.push(mut e: Either, d: [u8], at: i64, i: u64) -> bool needs { angiogram.Chip, std.tasks.Tasks } {
+    if e.one.is_empty() { e.free[0].push(d, at); return true }
+    try { e.one[0].push(d, at, i.to_i64() * 3000)?; true } catch { angiogram.Error { .. } => false }
+}
+fn Either.take(mut e: Either) -> Option<angiogram.Picture> needs { angiogram.Chip } {
+    if e.one.is_empty() { return e.free[0].take() }
+    try { e.one[0].take()? } catch { angiogram.Error { .. } => .None }
+}
+fn Either.finish(mut e: Either) needs { angiogram.Chip, std.tasks.Tasks } { if e.one.is_empty() { e.free[0].finish() } else { e.one[0].finish() } }
+fn Either.restart(mut e: Either) needs { angiogram.Chip } { if e.one.is_empty() { e.free[0].restart() } else { e.one[0].restart() } }
+fn Either.uses_chip(e: Either) -> bool needs { angiogram.Chip } { if e.one.is_empty() { e.free[0].uses_chip() } else { e.one[0].uses_chip() } }
+fn Either.close(move e: Either) needs { angiogram.Chip } {
+    let Either { one, free } = move e
+    Vec.drain_with(move one) { move c => angiogram.Decoder.close(move c) }
+    Vec.drain_with(move free) { move c => angiogram.EitherDecoder.close(move c) }
+}
+
+/// When a packet's picture is shown.
+fn Film.moment(f: Film, i: u64) -> i64 { if f.codec == .H264 || f.codec == .Hevc { (f.turns[i] + 16) * 3000 } else { i.to_i64() * 3000 } }
+
+/// Whether decoding can begin with this packet.
+fn Film.is_key(f: Film, d: [u8], i: u64) -> bool {
+    let (from, to) = f.packets[i]
+    if f.codec == .Vp9 { return angiogram.vp9.is_key(d[from..to]) }
+    if f.codec == .Av1 { return angiogram.av1.is_key(d[from..to]) }
+    for at in from..to - 3 {
+        if d[at] != 0 || d[at + 1] != 0 || d[at + 2] != 1 { continue }
+        let kind = if f.codec == .Hevc { d[at + 3] >> 1 & 63 } else { d[at + 3] & 31 }
+        if if f.codec == .Hevc { kind >= 16 && kind <= 21 } else { kind == 5 } { return true }
+    }
+    false
+}
+
+/// What the whole film looks like, as the decoder here makes it: when each picture is shown, and its pixels.
+fn whole(f: Film, d: [u8], deep: bool) -> Vec<(i64, Vec<u8>)> needs { angiogram.Chip, std.tasks.Tasks } fails { angiogram.Error } {
+    let out: Vec<(i64, Vec<u8>)> = []
+    if f.codec == .H264 || f.codec == .Hevc {
+        let times: Vec<i64> = []
+        for i in 0..f.packets.len() { times.push(f.moment(i)) }
+        times.sort()
+        let h = here(f.codec)
+        for i in 0..f.packets.len() + 1 {
+            if i < f.packets.len() { let (from, to) = f.packets[i]; h.feed(d[from..to], i) } else if f.codec == .H264 { h.h264.end() } else { h.hevc.end() }
+            loop { let one: Vec<u8> = []; if !h.next(mut one) { break }; if out.len() < times.len() { out.push((times[out.len()], paired(one, deep))) } }
+        }
+        return out
+    }
+    let h = begin(0, f, deep, false)?
+    for i in 0..f.packets.len() + 1 {
+        if i < f.packets.len() { let (from, to) = f.packets[i]; let _ = h.push(d[from..to], f.moment(i), i) } else { h.finish() }
+        while h.take() is .Some(p) { out.push((p.at, p.pixels.view_range(0, p.pixels.len()).to_vec())) }
+    }
+    h.close()
+    out
+}
+
+/// What came out of a part of a film.
+struct Part { same: u64 = 0, other: u64 = 0, missing: u64 = 0, extra: u64 = 0, turned: u64 = 0, refused: u64 = 0, first: Vec<i64> = [] }
+fn Part.good(p: Part) -> bool { p.other == 0 && p.missing == 0 && p.extra == 0 && p.turned == 0 }
+
+/// Damages a packet in one of five ways. Without anything, it's left out.
+fn hurt(p: [u8], how: u64, i: u64) -> Vec<u8> {
+    let v = p.to_vec()
+    let n = v.len()
+    if n < 48 { return if how == 2 { [] } else { v } }
+    if how == 0 { let at = n / 3 + i * 7919 % (n / 2); v[at] = v[at] ^ (1u8 << (i % 8).to_u8()) }
+    else if how == 1 { return v[..n / 2].to_vec() }
+    else if how == 2 { return [] }
+    else if how == 3 { for k in n / 2..std.num.min(n / 2 + 64, n) { v[k] = 255 } }
+    else { let at = 8 + i * 31 % 32; v[at] = v[at] ^ (1u8 << (i % 8).to_u8()) }
+    v
+}
+
+/// Decodes the packets from `from` to `to`, and compares each picture with the one in `all` that's shown then. Those shown before `since` don't count,
+/// and with `over`, none may be missing from there on. With `how`, some of the packets before `harm` are damaged.
+fn part(mut c: Either, f: Film, d: [u8], all: Vec<(i64, Vec<u8>)>, from: u64, to: u64, over: bool, since: Option<i64>, how: u64, harm: u64) -> Part needs { angiogram.Chip, std.tasks.Tasks } {
+    let r = Part {}
+    // Decoding begins with the first one that it can begin with.
+    let first = from
+    while first < to && !f.is_key(d, first) { first += 1 }
+    let least = since ?? (if first < to { f.moment(first) } else { std.i64.MAX })
+    let last = std.i64.MIN
+    let seen: Vec<i64> = []
+    for i in from..to + 1 {
+        if i < to {
+            let (a, b) = f.packets[i]
+            let one = if i < harm && (how == 4 && i % 6 == 0 || how < 4 && i % 6 == 3) { hurt(d[a..b], how, i) } else { d[a..b].to_vec() }
+            if !one.is_empty() && !c.push(one, f.moment(i), i) { r.refused += 1 }
+        } else if over { c.finish() }
+        while c.take() is .Some(p) {
+            if p.at <= last { r.turned += 1 }
+            last = p.at
+            if p.at < least { continue }
+            seen.push(p.at)
+            let found = false
+            for (at, want) in all { if at == p.at { found = true; if apart(p, want) == 0 { r.same += 1 } else { r.other += 1; if r.first.len() < 8 { r.first.push(at / 3000) } } } }
+            if !found { r.extra += 1 }
+        }
+    }
+    if over { for i in first..to { let at = f.moment(i); if at < least || seen.contains(at) { continue }; for (t, _) in all { if t == at { r.missing += 1 } } } }
+    r
+}
+
+fn told(p: Part) -> str { "${p.same} the same, ${p.other} not ${p.first}, ${p.missing} missing, ${p.extra} too many, ${p.turned} out of turn" }
+
+/// Whether the chip takes the film's first keyframe. For H.264, VP9 and AV1, the decoder here takes what it doesn't.
+fn takes(card: u64, f: Film, d: [u8], deep: bool) -> bool needs { angiogram.Chip, std.tasks.Tasks } fails { angiogram.Error } {
+    let c = begin(card, f, deep, true)?
+    defer c.close()
+    for i in 0..f.packets.len() { if f.is_key(d, i) { let (a, b) = f.packets[i]; return c.push(d[a..b], f.moment(i), i) } }
+    true
+}
+
+/// Jumps around in a film, and then sees all of it.
+fn again(card: u64, f: Film, d: [u8], deep: bool, name: str) -> bool needs { angiogram.Chip, std.sys.Stdio, std.tasks.Tasks } fails { angiogram.Error } {
+    let all = whole(f, d, deep)?
+    let n = f.packets.len()
+    let keys: Vec<u64> = []
+    for i in 0..n { if f.is_key(d, i) { keys.push(i) } }
+    if keys.is_empty() { say("none $name: no keyframe"); return true }
+    let (middle, end) = (keys[keys.len() / 2], keys[keys.len() - 1])
+    let c = begin(card, f, deep, true)?
+    let good = true
+    let sum: u64 = 0
+    // To a keyframe further on, back, into the middle of a part, and to the beginning.
+    for (from, to, over) in [(0u64, n * 3 / 5, false), (middle, std.num.min(middle + 10, n), false), (end, n, true), (keys[0], std.num.min(keys[0] + 5, n), false), (keys[0] + 3, n, true), (0, n, true)] {
+        let r = part(mut c, f, d, all, from, to, over, .None, 9, 0)
+        sum += r.same
+        if !r.good() || r.refused > 0 { good = false; say("BAD  $name, from $from to $to: ${told(r)}, ${r.refused} refused") }
+        c.restart()
+    }
+    if good { say("${if c.uses_chip() { "ok  " } else { "left" }} $name: $sum the same in 6 parts, ${keys.len()} keyframes") }
+    c.close()
+    good
+}
+
+/// Damages a film in five ways, and sees whether all is well from the next keyframe on, and when it's played again.
+fn broken(card: u64, f: Film, d: [u8], deep: bool, name: str) -> bool needs { angiogram.Chip, std.sys.Stdio, std.tasks.Tasks } fails { angiogram.Error } {
+    let all = whole(f, d, deep)?
+    let n = f.packets.len()
+    let end: u64 = 0
+    for i in 0..n { if f.is_key(d, i) { end = i } }
+    let good = true
+    let sum: u64 = 0
+    let left: Vec<u64> = []
+    for how in 0..5u64 {
+        let c = begin(card, f, deep, true)?
+        let harm = if end > 0 { end } else { n }
+        let since = if end > 0 { f.moment(end) } else { std.i64.MAX }
+        let r = part(mut c, f, d, all, 0, n, true, .Some(since), how, harm)
+        // Before the keyframe, times can come in any order.
+        r.turned = 0
+        c.restart()
+        let s = part(mut c, f, d, all, 0, n, true, .None, 9, 0)
+        sum += r.same + s.same
+        if !r.good() || !s.good() || s.refused > 0 { good = false; say("BAD  $name, damaged as $how: afterwards ${told(r)}; again ${told(s)}, ${s.refused} refused, ${if c.uses_chip() { "with the chip" } else { "here" }}") }
+        if !c.uses_chip() { left.push(how) }
+        c.close()
+    }
+    if good { say("${if left.len() == 5 { "left" } else { "ok  " }} $name: $sum the same after damage${if left.is_empty() { "" } else { ", went on here in $left" }}") }
+    good
+}
+
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     provide { angiogram.Chip, std.tasks.PoolTasks } {
@@ -215,9 +396,11 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
         let card = args[0].parse_u64() ?? 0
         let bad: u8 = 0
         let deep = false
+        let mode = "through"
         for i in 1..args.len() {
             if args[i] == "deep" { deep = true; continue }
             if args[i] == "flat" { deep = false; continue }
+            if args[i] == "again" || args[i] == "broken" || args[i] == "through" { mode = args[i].clone(); continue }
             let name = args[i].clone()
             let d = try { std.sys.Fs.read(name)? } catch { std.sys.IoError { .. } => { say("BAD  $name can't be read"); bad = 1; continue } }
             let f = film(name, d)
@@ -225,6 +408,12 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
             let n = std.num.max(f.packets.len(), 1)
             let at = name.rfind("/") ?? 0
             let short = name[(if at > 0 { at + 1 } else { 0 })..].clone()
+            if mode != "through" {
+                if !f.timed { say("BAD  $short doesn't say when its pictures are shown"); bad = 1; continue }
+                try { if !takes(card, f, d, deep)? { say("left $short: the chip doesn't take it"); continue } } catch { angiogram.Error { .. } => () }
+                try { if !(if mode == "again" { again(card, f, d, deep, short)? } else { broken(card, f, d, deep, short)? }) { bad = 1 } } catch { angiogram.Error { what, .. } => { if can(f, d) { say("left $short: $what") } else { say("none $short: $what") } } }
+                continue
+            }
             try {
                 let chip = if f.codec == .H264 || f.codec == .Hevc { sliced(card, f, d, deep, mut s)? } else { free(card, f, d, deep, mut s)? }
                 let good = s.other == 0 && s.missing == 0 && s.same > 0

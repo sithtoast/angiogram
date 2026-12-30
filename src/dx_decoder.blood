@@ -33,6 +33,8 @@ linear struct DxDecoder {
     /// How many the chip was told about.
     count: u64,
     damaged: u64,
+    /// Whether nobody knows what's left in the chip from pictures that need others: from before this film, or since its last keyframe.
+    used: bool,
 }
 
 /// What a card that can't do it is missing.
@@ -47,7 +49,7 @@ priv fn dx_decoder(codec: Codec, deep: bool, as_is: bool, card: u64) -> DxDecode
         if l.decodes(codec) {
             return DxDecoder {
                 link: l, codec, deep, as_is, av1: angiogram.av1.headers(), vp9: angiogram.vp9.headers(), h264: angiogram.h264.headers(), h265: angiogram.h265.headers(),
-                work: 0, pictures: [], copy: 0, views: [], sizes: [], room: [0; 2], bits: 0, grains: false, kept: [.None; 8], held: [], dot: [1; 2], count: 0, damaged: 0,
+                work: 0, pictures: [], copy: 0, views: [], sizes: [], room: [0; 2], bits: 0, grains: false, kept: [.None; 8], held: [], dot: [1; 2], count: 0, damaged: 0, used: true,
             }
         }
         if why is .None { why = .Some(dx_cannot(l)) }
@@ -107,6 +109,24 @@ fn DxDecoder.step(mut d: DxDecoder, s: VaStep, data: [u8]) -> u64 needs { Dx } f
     into
 }
 
+/// After damaged H.264, a Radeon makes wrong pictures after the next keyframe too, even in another film or another program, and says that all is well.
+/// That ends with a picture that needs another one, if it's as large. So it's given some grey ones before a keyframe, which nobody sees.
+/// The last of those is a keyframe again: its driver would count the one before that among those of the film.
+fn DxDecoder.clean(mut d: DxDecoder) needs { Dx } {
+    let own = std.mem.replace(mut d.h264, angiogram.h264.headers())
+    // If this goes wrong, the film is no worse off than without it.
+    try {
+        for p in dx_grey(d.room[0] / 16, d.room[1] / 16) {
+            let (steps, _) = d.h264.steps(p)
+            // These don't need any before them.
+            for s in steps { d.used = false; let _ = d.step_in_slices(s, p)? }
+        }
+    } catch { Error { .. } => () }
+    d.h264 = own
+    d.held.clear()
+    d.used = false
+}
+
 /// The same for H.264 and HEVC. There's nothing if a picture is missing that it's made from.
 fn DxDecoder.step_in_slices(mut d: DxDecoder, s: VaStep, data: [u8]) -> Option<u64> needs { Dx } fails { Error } {
     // Slices in HEVC may have up to two bits that nobody uses yet. A Radeon misreads those that have more, without a word.
@@ -114,6 +134,8 @@ fn DxDecoder.step_in_slices(mut d: DxDecoder, s: VaStep, data: [u8]) -> Option<u
     let fits = d.work != 0 && s.deep == d.bits && s.most == d.room
     if !fits { if !s.first { fail Error { what: "the ${d.link.name()} can't go on with another size here" } }; d.end_work(); d.set_up(s)? }
     if s.first { d.held.clear() } else { d.held.retain({ h => s.keeps.contains(h.0) }) }
+    if s.first && d.used && d.codec == .H264 && d.link.maker == DX_AMD { d.clean() }
+    if !s.first { d.used = true }
     let into = d.free(.None)?
     // Where a film doesn't begin with a keyframe but becomes whole bit by bit, some pictures never were there. Empty ones stand in.
     for (_, which) in s.spots {
@@ -204,6 +226,8 @@ fn DxDecoder.set_up(mut d: DxDecoder, s: VaStep) needs { Dx } fails { Error } {
     let l = d.link
     let deep = s.deep > 8
     if !l.decodes(d.codec, deep) { fail dx_cannot(l) }
+    // A Radeon takes smaller ones, and makes other pictures of them without a word. An Intel chip doesn't take them for HEVC.
+    if !s.parts.is_empty() && (s.most[0] < 64 || s.most[1] < 32) { fail Error { what: "the ${l.name()} can't decode pictures of ${s.most[0]} by ${s.most[1]}" } }
     let form = if deep { DX_DEEP } else { DX_FLAT }
     // For H.264 and HEVC, it's up to 16 that are kept and a new one, exactly as large as they say. For the others, eight and a new one.
     let sliced = !s.parts.is_empty()

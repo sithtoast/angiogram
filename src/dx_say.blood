@@ -301,3 +301,67 @@ priv fn dx_slices(parts: Vec<VaPart>, data: [u8]) -> (Vec<u8>, Vec<u8>) {
     while all.len() % 128 != 0 { all.push(0) }
     (list, all)
 }
+
+/// Writes numbers bit by bit.
+struct DxBits { d: Vec<u8> = [], left: u64 = 0 }
+fn DxBits.put(mut b: DxBits, v: u64, n: u64) {
+    for i in 0..n {
+        if b.left == 0 { b.d.push(0); b.left = 8 }
+        b.left -= 1
+        let last = b.d.len() - 1
+        b.d[last] = b.d[last] | ((v >> (n - 1 - i) & 1) << b.left).to_u8()
+    }
+}
+/// A number that's longer the larger it is.
+fn DxBits.number(mut b: DxBits, v: u64) { let n: u64 = 64 - (v + 1).leading_zeros(); b.put(0, n - 1); b.put(v + 1, n) }
+/// Puts this behind `to` as one part of a film.
+fn DxBits.finish(mut b: DxBits, mut to: Vec<u8>) {
+    b.put(1, 1)
+    to.push_bytes([0u8, 0, 0, 1])
+    let zeros: u64 = 0
+    for v in b.d { if zeros == 2 && v < 4 { to.push(3); zeros = 0 }; to.push(v); zeros = if v == 0 { zeros + 1 } else { 0 } }
+}
+
+/// An H.264 film with three grey pictures of so many squares: a keyframe, one that's the same again, and another keyframe.
+fn dx_grey(across: u64, down: u64) -> [Vec<u8>; 3] {
+    let one: Vec<u8> = []
+    let b = DxBits {}
+    // The main profile, at level 5.2.
+    for v in [0x67u64, 77, 0, 52] { b.put(v, 8) }
+    // Its number, how pictures are counted, how many are kept, and the size.
+    for v in [0u64, 0, 0, 0, 1] { b.number(v) }
+    b.put(0, 1)
+    b.number(across - 1)
+    b.number(down - 1)
+    b.put(0b1100, 4)
+    b.finish(mut one)
+    let b = DxBits {}
+    b.put(0x68, 8)
+    for v in [0u64, 0] { b.number(v) }
+    b.put(0, 2)
+    for v in [0u64, 0, 0] { b.number(v) }
+    b.put(0, 3)
+    for v in [0u64, 0, 0] { b.number(v) }
+    b.put(0b100, 3)
+    b.finish(mut one)
+    let b = DxBits {}
+    b.put(0x65, 8)
+    for v in [0u64, 7, 0] { b.number(v) }
+    b.put(0, 4)
+    b.number(0)
+    b.put(0, 4 + 2)
+    for v in [0u64, 1] { b.number(v) }
+    // Each square is like those around it, and the first is grey.
+    for _ in 0..across * down { b.put(0x27, 8) }
+    b.finish(mut one)
+    let two: Vec<u8> = []
+    let b = DxBits {}
+    b.put(0x41, 8)
+    for v in [0u64, 5, 0] { b.number(v) }
+    b.put(1, 4)
+    b.put(2, 4)
+    b.put(0, 3)
+    for v in [0u64, 1, across * down] { b.number(v) }
+    b.finish(mut two)
+    [one.clone(), two, one]
+}
