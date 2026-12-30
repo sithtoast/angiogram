@@ -37,7 +37,7 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 | Encoding AV1 from the computer's memory, and a keyframe when asked for | Yes | Yes |
 | Another bitrate on the way | Yes. In the runs with Mesa 26.2.3 it made far less than asked for, about 360 kbit/s instead of 3000. Since 26.3.2 it makes about 3000 | Yes. It takes up to a second to get there |
 | Encoding pictures that are on the card | Yes, also a real screen of 3840 by 1080 with 10 bits | Yes, with 8 bits. No screen was on it |
-| Encoding H.264 and HEVC, with RPM Fusion's drivers | Yes, also a real screen of 3840 by 1080 with 10 bits | H.264: yes. HEVC came out wrong. The cause that was found is fixed, but that hasn't been tried there yet |
+| Encoding H.264 and HEVC, with RPM Fusion's drivers | Yes, also a real screen with 10 bits: 3840 by 1080, and with HEVC also 7680 by 2160 | Yes, with 8 bits. No screen was on it |
 | Decoding AV1 and VP9 | Yes: 24 films, with the very same pictures as the decoder here | Yes, the same |
 
 A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
