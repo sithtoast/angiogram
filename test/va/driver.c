@@ -340,7 +340,10 @@ static int encode26(Thing *work) {
         for (int i = 0; i < at; i++) put(&pen, bit(flat, i), 1);
         if (softer) { if (take(flat, &at, 2) != 3) MISUSE("softer edges"); put(&pen, soft, 2); }
         if (!key) { int from = at; if (take(flat, &at, 1) || (twice && take(flat, &at, 1)) || (recalls && twice && !take(flat, &at, 1)) || take_number(flat, &at)) MISUSE("how a picture is made"); while (from < at) put(&pen, bit(flat, from++), 1); }
-        if (take_number(flat, &at) || take(flat, &at, 1) || at != end) MISUSE("the end of a picture's header, %d of %d", at, end); put_signed(&pen, coarse - 26); put(&pen, 0, 1); put(&pen, 1, 1); while (pen.at % 8) put(&pen, 0, 1);
+        if (take_number(flat, &at) || take(flat, &at, 1)) MISUSE("the end of a picture's header");
+        /* Unlike with H.264, a one and zeros up to a whole byte belong to it. Intel's chips go on right behind what they're given, and don't add them. */
+        if (at >= end || !take(flat, &at, 1)) MISUSE("a picture's header doesn't end with a one, %d of %d", at, end); while (at < end && !bit(flat, at)) at++; if (at != end || end % 8) MISUSE("a picture's header doesn't end with a whole byte, %d of %d", at, end);
+        put_signed(&pen, coarse - 26); put(&pen, 0, 1); put(&pen, 1, 1); while (pen.at % 8) put(&pen, 0, 1);
     }
     memcpy(made + pen.at / 8, data, size); len += marked(made, pen.at / 8 + size, out + len); free(made); free(flat);
     hand_out(out, len, to, U32(p, hevc ? 448 : 612), n); return 0;

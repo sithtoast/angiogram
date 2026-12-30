@@ -66,6 +66,9 @@ test "nothing in a header looks like a mark" {
     for turn in 0..300u64 {
         let one = h264_picture_header(false, turn, 1)
         assert one.bits <= one.d.len() * 8 && one.bits + 8 > one.d.len() * 8
+        // With HEVC, the header itself ends with a one, and zeros up to a whole byte.
+        let other = hevc_picture_header(p, turn == 0, turn)
+        assert other.bits == other.d.len() * 8 && other.d[other.d.len() - 1] != 0
     }
 }
 

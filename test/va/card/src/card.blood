@@ -1,6 +1,7 @@
 /// Tries the graphics cards of a Linux PC with angiogram, and says what came out:
 ///
 ///   sudo ./card            everything, and the screen for 5 seconds
+///   ./card h264            only one kind of video, encoded with each card: av1, h264 or hevc
 ///   ./card here            only the decoders here, with the films that films.py put behind this program
 ///   ./card pretend OUT [h264|hevc]
 ///                          with the made-up driver: a file stands in for the card's memory, and what's encoded goes to files called OUT
@@ -128,8 +129,16 @@ fn how_far(codec: angiogram.Codec, t: Tried, w: u64, h: u64, grey: bool, first: 
 
 fn verdict(good: bool, mut bad: u64) -> str { if good { "ok  " } else { bad += 1; "BAD " } }
 
+/// Keeps the beginning of what decodes badly, so that it can be looked into.
+fn save_film(codec: angiogram.Codec, t: Tried) needs { std.sys.Fs, std.sys.Stdio } {
+    let d: Vec<u8> = []
+    for i in 0..std.num.min(t.packets.len(), 4) { for x in 0..t.packets[i].data.len() { d.push(t.packets[i].data.byte(x)) } }
+    let path = "bad-${t.packets[0].width}.${match codec { .Av1 => "obu", .H264 => "h264", _ => "hevc" }}"
+    try { std.sys.Fs.write(path, d)?; say("     its beginning is in $path") } catch { std.sys.IoError { .. } => () }
+}
+
 /// Tells of one try with pictures that were drawn.
-fn tell(codec: angiogram.Codec, what: str, t: Tried, w: u64, h: u64, grey: bool, pretend: bool, mut bad: u64) needs { std.sys.Stdio, std.tasks.Tasks } {
+fn tell(codec: angiogram.Codec, what: str, t: Tried, w: u64, h: u64, grey: bool, pretend: bool, mut bad: u64) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if t.packets.is_empty() { say("BAD  $what: nothing came out"); bad += 1; return }
     let bytes: u64 = 0
     for p in t.packets { bytes += p.data.len() }
@@ -138,6 +147,7 @@ fn tell(codec: angiogram.Codec, what: str, t: Tried, w: u64, h: u64, grey: bool,
     let good = if far is .Some((_, worst)) { pretend || worst < 600 } else { false }
     let how = if far is .Some((mean, worst)) { "off by ${ms(mean * 10)} of 255 on average, at worst ${ms(worst * 10)}" } else { "decoding failed" }
     say("${verdict(good, mut bad)} $what: ${t.packets.len()} pictures of $w x $h, decoders make them $mw x $mh, $how")
+    if !good { save_film(codec, t) }
     say("       handed over in ${times(t.handed)}; done after ${times(t.whole)}; ${bytes * 8 * 60 / t.packets.len() / 1000} kbit/s at 60 a second")
     if codec != .Av1 { return }
     if angiogram.av1.header(t.packets[0].data) is .Some(a) { if (a.w, a.h) != (mw, mh) { say("BAD  the header says ${a.w} x ${a.h}"); bad += 1 } } else { say("BAD  it doesn't begin with a header"); bad += 1 }
@@ -452,7 +462,8 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
     let pretend = args.len() > 0 && args[0] == "pretend"
     let bad: u64 = 0
     if args.len() > 2 && args[0] == "read" { provide { std.tasks.PoolTasks } { return try { read_film(args[1], args[2])?; 0 } catch { std.sys.IoError { path, .. } => { say("can't read or write $path"); 1 } } } }
-    let films = if pretend { [] } else { films() }
+    let only: Vec<angiogram.Codec> = if args.len() != 1 { [] } else { match args[0] { "av1" => [.Av1], "h264" => [.H264], "hevc" => [.Hevc], _ => [] } }
+    let films = if pretend || !only.is_empty() { [] } else { films() }
     provide { angiogram.Chip, C, std.tasks.PoolTasks } {
         if args.len() > 0 && args[0] == "here" { try_films(0, [.Av1, .Vp9], films, mut bad); return if bad == 0 { 0 } else { 1 } }
         let all = try { angiogram.find_chips()? } catch { angiogram.Error { what, .. } => { say("BAD  $what"); return 1 } }
@@ -460,9 +471,9 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
             say("\n${c.name}, number ${c.card}${if c.trouble == "" { "" } else { ": ${c.trouble}" }}")
             if c.driver != "" { say("     ${c.driver}") }
             if !films.is_empty() { try_films(c.card, c.decodes, films, mut bad) }
-            let kinds: Vec<angiogram.Codec> = if !pretend { [.Av1, .H264, .Hevc] } else if args.len() < 3 { [.Av1] } else if args[2] == "hevc" { [.Hevc] } else { [.H264] }
+            let kinds: Vec<angiogram.Codec> = if !only.is_empty() { only.clone() } else if !pretend { [.Av1, .H264, .Hevc] } else if args.len() < 3 { [.Av1] } else if args[2] == "hevc" { [.Hevc] } else { [.H264] }
             for codec in kinds { if c.encodes.contains(codec) { try_card(c.card, codec, pretend, if args.len() > 1 { args[1] } else { "" }, mut bad) } }
-            if !pretend && !(c.encodes.contains(.H264) && c.encodes.contains(.Hevc)) { say("     Its driver has no encoder for H.264 or HEVC, or only for one of them.") }
+            for codec in kinds { if !c.encodes.contains(codec) { say("     Its driver has no encoder for ${match codec { .Av1 => "AV1", .H264 => "H.264", _ => "HEVC" }}.") } }
         }
     }
     say(if bad == 0 { "\nAll went well." } else { "\n$bad things went wrong." })

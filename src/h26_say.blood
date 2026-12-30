@@ -65,14 +65,14 @@ priv fn marked(plain: Vec<u8>) -> Vec<u8> {
     d
 }
 
-/// Ends a header that nothing follows: a one, and zeros up to a whole byte.
+/// Ends a header with a one, and zeros up to a whole byte.
 priv fn whole(move b: Bits) -> Vec<u8> {
     let b = move b
     write_bits(mut b, 1, 1)
     marked(b.d)
 }
 
-/// Ends one that a picture follows.
+/// Ends one that a picture follows right behind its last bit, as in H.264.
 priv fn open_ended(move b: Bits) -> Headed {
     let d = marked(b.d)
     let spare = (8 - b.at % 8) % 8
@@ -359,5 +359,8 @@ priv fn hevc_picture_header(p: H26Plan, key: bool, turn: u64) -> Headed {
     write_number(mut b, 0)
     // Edges between pieces aren't smoothed. There's only one.
     write_bits(mut b, 0, 1)
-    open_ended(move b)
+    // Unlike with H.264, a one and zeros up to a whole byte belong to the header. Intel's chips go on right behind it, and don't add them.
+    let d = whole(move b)
+    let bits = d.len() * 8
+    Headed { d: move d, bits }
 }
