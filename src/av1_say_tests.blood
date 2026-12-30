@@ -1,0 +1,77 @@
+/// The headers that are written for AV1 have to be what decoders read. Behind them, any data is a picture of some kind.
+namespace angiogram
+
+/// A clip of a keyframe and two others, with the same made-up data for each.
+priv fn made_up_clip(p: Av1Plan) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let t = tiles_for(p.w, p.h)
+    for n in 0..3 {
+        let d: Vec<u8> = [18, 0]
+        if n == 0 { for b in av1_series_header(p) { d.push(b) } }
+        for b in av1_picture_header(p, n == 0, n, (n + 1) % 2, n % 2).d { d.push(b) }
+        // All tiles in one piece. Each but the last has its size in front.
+        let body: Vec<u8> = if t.across * t.down > 1 { [0] } else { [] }
+        for k in 0..t.across * t.down {
+            if k + 1 < t.across * t.down { for i in 0..p.tile_bytes { body.push(if i == 0 { 39 } else { 0 }) } }
+            for i in 0..40 { body.push(((i * 73 + n * 31 + k * 11 + 5) % 251).to_u8()) }
+        }
+        d.push(4 << 3 | 2)
+        let left = body.len()
+        while left > 127 { d.push((left & 127).to_u8() | 128); left = left >> 7 }
+        d.push(left.to_u8())
+        for b in body { d.push(b) }
+        out.push(move d)
+    }
+    out
+}
+
+test "our decoder reads the headers that are written for AV1" {
+    provide { std.tasks.PoolTasks } {
+        for size in [(64u64, 64u64), (1920, 1080), (1366, 768), (5120, 1440), (3840, 2160)] {
+            let (w, h) = size
+            let p = Av1Plan { w, h, level: av1_level(w, h, 60, 20000000), tone: [1, 1, 1], size_bytes: if w > 2000 { 4 } else { 1 } }
+            let clip = made_up_clip(p)
+            let .Some(said) = av1.header(clip[0]) else { assert false; return }
+            assert (said.w, said.h, said.deep, said.full) == (w, h, 8, false)
+            assert said.tone == [1u32, 1, 1]
+            let v = av1.decoder(2, 2)
+            for d in clip { v.decode(d, 0) }
+            v.end()
+            let out: Vec<u8> = []
+            for _ in 0..3 { out.clear(); assert v.exactly(mut out) == .Some((w, h, 8)) }
+            assert v.exactly(mut out).is_none()
+        }
+    }
+}
+
+test "a driver finds what it changes in them" {
+    let p = Av1Plan { w: 1920, h: 1080, level: 8, tone: [1, 1, 1], size_bytes: 4 }
+    for key in [true, false] {
+        let said = av1_picture_header(p, key, 7, 0, 1)
+        let coarse: u64 = 0
+        for i in said.coarse..said.coarse + 8 { coarse = coarse << 1 | (said.d[i / 8] >> (7 - i % 8).to_u8() & 1).to_u64() }
+        assert coarse == 128
+        assert said.seams == said.coarse + 14
+        assert said.rings == said.seams + 16 && said.rings_size == 16
+        // The size is always as long as was asked for, and ends where the header does.
+        let n: u64 = 0
+        for i in 0..4 { n += (said.d[1 + i] & 127).to_u64() << i * 7 }
+        assert n + 5 == said.d.len()
+        assert (said.d[1] & said.d[2] & said.d[3] & 128, said.d[4] & 128) == (128, 0)
+    }
+}
+
+test "the least level is said that allows it" {
+    assert av1_level(1920, 1080, 30, 6000000) == 8
+    assert av1_level(1920, 1080, 60, 6000000) == 9
+    assert av1_level(3840, 2160, 60, 25000000) == 13
+    assert av1_level(3840, 2160, 60, 90000000) == 17
+    assert av1_level(16384, 16384, 60, 6000000) == 31
+}
+
+test "large pictures are divided into tiles" {
+    assert (tiles_for(1920, 1080).across, tiles_for(1920, 1080).down) == (1, 1)
+    assert (tiles_for(5120, 1440).across, tiles_for(5120, 1440).down) == (2, 1)
+    assert (tiles_for(3840, 2160).across, tiles_for(3840, 2160).down) == (1, 1)
+    assert (tiles_for(4096, 4096).across, tiles_for(4096, 4096).down) == (1, 2)
+}

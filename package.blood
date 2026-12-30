@@ -1,5 +1,5 @@
 /// `angiogram`: decodes, deinterlaces and encodes video, in Blood alone. What it doesn't do itself goes straight to the video chip:
-/// through macOS, or through NVIDIA's driver on Linux. On Linux, `lib/calls.c` passes the calls on to the driver, as Blood can't call what it only finds at run time.
+/// through macOS, or on Linux through NVIDIA's driver or VA-API. On Linux, `lib/calls.c` passes the calls on to the driver, as Blood can't call what it only finds at run time.
 /// There are no `caps` here on purpose: only the decoders for HEVC, VP9 and AV1 need `.Scheduler`, so only who uses those has to allow it.
 Package {
     name: "angiogram"
@@ -21,7 +21,7 @@ Package {
             "VTCompressionSessionPrepareToEncodeFrames", "VTDecompressionSessionCanAcceptFormatDescription",
             "VTDecompressionSessionCreate", "VTDecompressionSessionDecodeFrame", "VTDecompressionSessionInvalidate",
             "VTDecompressionSessionWaitForAsynchronousFrames", "VTIsHardwareDecodeSupported", "VTSessionCopyProperty", "VTSessionSetProperty", "dlsym", "memcpy",
-            "calloc", "dlopen", "free", "sysctlbyname",
+            "calloc", "close", "dlopen", "free", "lseek", "open", "sysctlbyname",
             "angiogram_*",
         ]
         macos: Link { frameworks: ["VideoToolbox", "CoreVideo", "CoreMedia", "CoreFoundation"] }

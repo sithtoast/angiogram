@@ -1,6 +1,6 @@
 # Angiogram
 
-Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no FFmpeg in it, and the only C passes calls on to NVIDIA's driver, as Blood can't call what it only finds at run time. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or through NVIDIA's driver on Linux (NVDEC and NVENC). Programs don't have to know which.
+Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no FFmpeg in it, and the only C passes calls on to the video chip's driver on Linux, as Blood can't call what it only finds at run time. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or on Linux through NVIDIA's driver (NVDEC and NVENC), or through VA-API for AMD's and Intel's chips, which so far only encode AV1. Programs don't have to know which.
 
 | | On a Mac | On Linux with an NVIDIA chip | On Linux without one |
 |---|---|---|---|
@@ -14,12 +14,13 @@ Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and enc
 | Decoding VP8 and VP9 | [The decoder here](#vp8-vp9-and-av1) | The chip, or the decoder here | The decoder here |
 | Deinterlacing | Here | Here | Here |
 | Encoding H.264 and HEVC | The chip | The chip | Not possible |
-| Encoding AV1 | Not possible | The chip | Not possible |
+| Encoding AV1 | Not possible | The chip | With [a chip of AMD or Intel](#amds-and-intels-chips) |
 
 It needs Blood 0.0.22, and one of these:
 
 - Apple silicon with macOS 15 or later.
 - Linux on x86-64 or arm64. For the chip, NVIDIA's driver has to be there, version 471 or newer. It's only looked for while a program runs, so programs start without it, too. Encoding AV1 needs version 520 or newer. The tests use a made-up driver: see [`test/nvidia`](test/nvidia).
+- For a chip of AMD or Intel on Linux: `libva.so.2`, `libva-drm.so.2` and the driver for the card, which desktops have. They're also only looked for while a program runs.
 
 Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new), and `find_chip` asks the one that's there. What it can't do, the decoders here do.
 
@@ -29,6 +30,8 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 | Decoding MPEG-4, VC-1 and VP9 | Not yet, only with the made-up driver |
 | Decoding VP8 | Not yet. By NVIDIA's list, a P2000 can't |
 | Decoding AV1 (RTX 30 and newer), and encoding it (RTX 40 and newer) | Not yet |
+
+Encoding AV1 with AMD's and Intel's chips hasn't been tried with real ones yet, only with a made-up driver.
 
 A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
 
@@ -75,7 +78,7 @@ let c = angiogram.find_chip()?
 if c.encodes.contains(.H264) { say("video is encoded by the ${c.name}") }
 ```
 
-It takes a moment, so ask once. There can be more kinds of video later, so end a `match` over `Codec` with `_`. `open_decoder` and `open_encoder` look for themselves, and fail with the reason if there's nothing that can do it.
+It takes a moment, so ask once. A PC can have several graphics cards: `find_chips` gives them all, and with the `card` of one in `Options`, that one encodes. There can be more kinds of video later, so end a `match` over `Codec` with `_`. `open_decoder` and `open_encoder` look for themselves, and fail with the reason if there's nothing that can do it.
 
 ### Decoding
 
@@ -128,8 +131,28 @@ while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 - `push_key` makes a keyframe now, such as when someone changes to this channel.
 - `reorder` looks better for the same bits and adds delay. Then go by `decode_at` for the order.
 - `live` asks the chip to keep up. A Mac's may leave pictures out, and `missing` says how many. With NVIDIA's, one picture stays under way instead of three.
+- `set_bitrate` changes the bitrate on the way, from the next picture on and without a keyframe. NVIDIA's chips can't do that here yet.
+- Some chips make pictures larger than you asked for. `width` and `height` of a packet say what decoders will show. What's too much is on the right and at the bottom, and whoever shows it has to cut it off, so tell them the real size.
 - NVIDIA's driver only allows so many encoders at once on most chips. `open_encoder` says so when there's no room for another.
 - It never falls back to encoding without the chip. `open_encoder` fails instead.
+
+### AMD's and Intel's chips
+
+On Linux, VA-API leads to both. `open_encoder` takes the first card that can encode AV1 when there's no NVIDIA chip, or the one in `card`.
+
+- AMD's cards of 2022 (the RX 7000 series) only make AV1 in steps of 64 by 16 dots. By the source of its driver, 1920 by 1080 becomes 1920 by 1082 there, and 3440 by 1440 becomes 3456 by 1440. The real size is also in the video, as what AV1 calls the render size, but many players don't look at it.
+- With `live`, each packet comes right after its picture: `take` waits for it. Pictures are never put in another order.
+- Pictures that are on the card already, such as a screen, needn't be copied to the computer's memory. Linux shares them as DMA-BUFs:
+
+```blood
+let e = angiogram.open_encoder(angiogram.Options { width: 3840, height: 1080, codec: .Av1, bitrate: 20000000, live: true, card: 129 })?
+let n = e.add_shared(angiogram.Shared { width: 3840, height: 1080, format, modifier, parts: [angiogram.SharedPart { file, offset, pitch }] })?
+e.push_shared(n, at)?
+while e.take()? is .Some(p) { send(p.data, p.key) }
+```
+
+- `add_shared` is for once per picture: a screen goes round in a few. `drop_shared` forgets one. You can close the files after `add_shared`. Leave the picture as it is until its packet is there.
+- The card itself brings shared pictures into the colours of `Options`. They can have red, green and blue with 8 bits (`XR24`, `AR24`, `XB24`, `AB24`) or 10 (`XR30` and so on), or be `NV12` or `P010`. HDR isn't turned into plain colour.
 
 ### MPEG-4
 
@@ -213,7 +236,8 @@ while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
 - Resize pictures.
 - MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.
 - VC-1 of the Simple and Main Profile, which is WMV3 in `.wmv` files. VC-1 can also ask for a picture to be stretched, or for only a part of it to be shown. That's ignored.
-- Encode pictures that are on the graphics chip without copying them.
+- Encode pictures that are on the graphics chip without copying them, but for AMD's and Intel's on Linux.
+- Decode, or encode H.264 or HEVC, with AMD's or Intel's chips. Fedora's driver for AMD has neither for encoding.
 
 ## Licence
 
@@ -221,11 +245,11 @@ while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
 
 The decoders for H.264, HEVC, VP8, VP9 and AV1 come from [Bloodamp](https://github.com/sithtoast/bloodamp), by the same author, who put these copies under MIT. The first two follow Recommendations ITU-T H.264 and H.265, and their tables come from there. VP8 follows RFC 6386, and VP9 and AV1 their Bitstream & Decoding Process Specifications. The MPEG-4 decoder was written for this package. It follows ISO/IEC 14496-2, and its tables come from there. So was the VC-1 decoder, which follows SMPTE ST 421:2013. Patents may still cover H.264, HEVC and VC-1 in some countries.
 
-The places and numbers for NVIDIA's driver follow its public definitions, and nothing of NVIDIA's is in here.
+The places and numbers for NVIDIA's driver follow its public definitions, and nothing of NVIDIA's is in here. The same goes for VA-API.
 
 ## Adding another chip
 
-`src/decoder.blood` and `src/encoder.blood` don't know any chip. They keep pictures in order, wait for keyframes, and hand the work to a maker: `mac_decoder.blood`, `nvidia_decoder.blood`, or a decoder here. A new one, such as Vulkan's video functions for AMD, Intel and NVIDIA on Linux and Windows, needs a file of its own for each, its calls in the bundle `Chip`, and a line where the others are chosen and called. If it keeps pictures where they can be shown without copying, that's another kind of `Place`.
+`src/decoder.blood` and `src/encoder.blood` don't know any chip. They keep pictures in order, wait for keyframes, and hand the work to a maker: `mac_decoder.blood`, `nvidia_decoder.blood`, `va_encoder.blood`, or a decoder here. A new one, such as Vulkan's video functions on Windows, needs a file of its own for each, its calls in the bundle `Chip`, and a line where the others are chosen and called. If it keeps pictures where they can be shown without copying, that's another kind of `Place`.
 
 ## Testing
 
@@ -235,3 +259,13 @@ After a change, run `tools/check`, with `LINUX_CC` set to a compiler that links 
 test/nvidia/build CC aarch64 build/driver       # or x86_64
 test/nvidia/check.py arm64 build/linux build/driver   # with `decode` and `encode` for Linux in build/linux
 ```
+
+`test/va` has the same for VA-API. It also wants `card` from there in `build/linux`, a program that tries real cards too:
+
+```
+test/va/build CC aarch64 build/va
+BLOOD_CC=CC blood build angiogram.card.main --release --target aarch64-unknown-linux-gnu -o build/linux/card
+test/va/check.py arm64 build/linux build/va
+```
+
+On a PC, `sudo ./card` says what its cards made of test pictures and of the screen, and how long it took.

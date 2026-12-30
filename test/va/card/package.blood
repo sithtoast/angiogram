@@ -1,0 +1,8 @@
+/// Tries the graphics cards of a Linux PC with angiogram, and says what came out. `test/va/check.py` also runs it with the made-up driver.
+Package {
+    name: "angiogram.card"
+    entry: "angiogram.card.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    deps: [Dep { name: "angiogram", allow_ffi: true }]
+    ffi: Ffi { symbols: ["calloc", "chown", "close", "free", "ioctl", "memcpy", "memfd_create", "mmap", "munmap", "open", "pwrite"] }
+}

@@ -1,0 +1,258 @@
+/// VA-API, for `va_encoder.blood`: its calls, how to find them, and the graphics cards. On Linux it leads to the video chips of
+/// AMD (through Mesa) and Intel (through its media driver).
+///
+/// Nothing is linked with it. Its libraries are loaded while the program runs, so a program starts just as well on a computer
+/// without them. The numbers here for where things lie are those of its public definitions, version 1.
+namespace angiogram
+
+/// The calls to VA-API, and to Linux for memory, files and libraries. Programs `provide` `Chip`, which has this in it.
+///
+/// Everything that's called `at`, `about` or `list` is an address. The calls that answer a number give 0 if it went well.
+pub shareable extern service Va {
+    /// `how` is 2, to look for all that it needs right away.
+    @target(os: "linux")
+    priv fn open_library(name: std.ffi.CStr, how: i32) -> u64 = "dlopen"
+    /// `name` is an address.
+    @target(os: "linux")
+    priv fn find_in(library: u64, name: u64) -> u64 = "dlsym"
+    @target(os: "linux")
+    priv fn room(count: u64, size: u64) -> u64 = "calloc"
+    @target(os: "linux")
+    priv fn give_back(at: u64) = "free"
+    @target(os: "linux")
+    priv fn write(to: u64, @ptr bytes: [u8], n: u64) -> u64 = "memcpy"
+    @target(os: "linux")
+    priv fn read(@ptr mut out: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    /// The path ends with a 0. `how` is 524290: for reading and writing, and not for programs that this one starts.
+    @target(os: "linux")
+    priv fn open_file(@ptr path: [u8], how: i32) -> i32 = "open"
+    @target(os: "linux")
+    priv fn close_file(file: i32) -> i32 = "close"
+    /// With 2 for `from`, it says how large a file is.
+    @target(os: "linux")
+    priv fn seek(file: i32, by: i64, from: i32) -> i64 = "lseek"
+    // The table in lib/calls.c.
+    @target(os: "linux")
+    priv fn table() -> u64 = "angiogram_va_table"
+
+    // The card.
+    @target(os: "linux")
+    priv fn display(file: i32) -> u64 = "angiogram_vaGetDisplayDRM"
+    /// With 0 for `call`, it doesn't write to the terminal what it finds.
+    @target(os: "linux")
+    priv fn tell(display: u64, call: u64, about: u64) -> u64 = "angiogram_vaSetInfoCallback"
+    @target(os: "linux")
+    priv fn begin(display: u64, mut major: i32, mut minor: i32) -> i32 = "angiogram_vaInitialize"
+    @target(os: "linux")
+    priv fn end(display: u64) -> i32 = "angiogram_vaTerminate"
+    @target(os: "linux")
+    priv fn mistake(code: i32) -> u64 = "angiogram_vaErrorStr"
+    @target(os: "linux")
+    priv fn driver(display: u64) -> u64 = "angiogram_vaQueryVendorString"
+
+    // What it can do. A `kind` is a kind of video, and a `way` is what's done with it.
+    @target(os: "linux")
+    priv fn most_ways(display: u64) -> i32 = "angiogram_vaMaxNumEntrypoints"
+    @target(os: "linux")
+    priv fn ways(display: u64, kind: i32, @ptr mut list: [u8], mut count: i32) -> i32 = "angiogram_vaQueryConfigEntrypoints"
+    @target(os: "linux")
+    priv fn ask(display: u64, kind: i32, way: i32, @ptr mut list: [u8], count: i32) -> i32 = "angiogram_vaGetConfigAttributes"
+    @target(os: "linux")
+    priv fn new_config(display: u64, kind: i32, way: i32, @ptr list: [u8], count: i32, mut config: u32) -> i32 = "angiogram_vaCreateConfig"
+    @target(os: "linux")
+    priv fn end_config(display: u64, config: u32) -> i32 = "angiogram_vaDestroyConfig"
+
+    // Pictures on the card, work on them, and what that work is told.
+    @target(os: "linux")
+    priv fn new_pictures(display: u64, colours: u32, w: u32, h: u32, @ptr mut list: [u8], count: u32, wishes: u64, wish_count: u32) -> i32 = "angiogram_vaCreateSurfaces"
+    @target(os: "linux")
+    priv fn end_pictures(display: u64, @ptr list: [u8], count: i32) -> i32 = "angiogram_vaDestroySurfaces"
+    @target(os: "linux")
+    priv fn new_work(display: u64, config: u32, w: i32, h: i32, flags: i32, @ptr list: [u8], count: i32, mut work: u32) -> i32 = "angiogram_vaCreateContext"
+    @target(os: "linux")
+    priv fn end_work(display: u64, work: u32) -> i32 = "angiogram_vaDestroyContext"
+    @target(os: "linux")
+    priv fn new_note(display: u64, work: u32, what: i32, size: u32, count: u32, @ptr data: [u8], mut note: u32) -> i32 = "angiogram_vaCreateBuffer"
+    /// The same for what the chip fills in. `nothing` is 0.
+    @target(os: "linux")
+    priv fn new_room(display: u64, work: u32, what: i32, size: u32, count: u32, nothing: u64, mut note: u32) -> i32 = "angiogram_vaCreateBuffer"
+    @target(os: "linux")
+    priv fn end_note(display: u64, note: u32) -> i32 = "angiogram_vaDestroyBuffer"
+    @target(os: "linux")
+    priv fn open_note(display: u64, note: u32, mut at: u64) -> i32 = "angiogram_vaMapBuffer"
+    @target(os: "linux")
+    priv fn close_note(display: u64, note: u32) -> i32 = "angiogram_vaUnmapBuffer"
+    @target(os: "linux")
+    priv fn begin_picture(display: u64, work: u32, picture: u32) -> i32 = "angiogram_vaBeginPicture"
+    @target(os: "linux")
+    priv fn hand_over(display: u64, work: u32, @ptr list: [u8], count: i32) -> i32 = "angiogram_vaRenderPicture"
+    @target(os: "linux")
+    priv fn end_picture(display: u64, work: u32) -> i32 = "angiogram_vaEndPicture"
+    /// Waits until all is done with a picture.
+    @target(os: "linux")
+    priv fn wait(display: u64, picture: u32) -> i32 = "angiogram_vaSyncSurface"
+
+    // Pictures in the computer's own memory.
+    @target(os: "linux")
+    priv fn new_image(display: u64, @ptr form: [u8], w: i32, h: i32, @ptr mut about: [u8]) -> i32 = "angiogram_vaCreateImage"
+    @target(os: "linux")
+    priv fn end_image(display: u64, image: u32) -> i32 = "angiogram_vaDestroyImage"
+    @target(os: "linux")
+    priv fn put_image(display: u64, picture: u32, image: u32, x: i32, y: i32, w: u32, h: u32, to_x: i32, to_y: i32, to_w: u32, to_h: u32) -> i32 = "angiogram_vaPutImage"
+}
+
+/// "None", where a picture or anything else has a number.
+priv const VA_NONE: u32 = 4294967295
+
+// Numbers in what's handed over, which has as many bytes as it will need.
+priv fn set8(mut d: Vec<u8>, at: u64, v: u64) { d[at] = (v & 255).to_u8() }
+priv fn set16(mut d: Vec<u8>, at: u64, v: u64) { set8(mut d, at, v); set8(mut d, at + 1, v >> 8) }
+priv fn set32(mut d: Vec<u8>, at: u64, v: u64) { set16(mut d, at, v & 65535); set16(mut d, at + 2, v >> 16) }
+priv fn set64(mut d: Vec<u8>, at: u64, v: u64) { set32(mut d, at, v & 4294967295); set32(mut d, at + 4, v >> 32) }
+priv fn get32(d: [u8], at: u64) -> u32 { d[at].to_u32() | d[at + 1].to_u32() << 8 | d[at + 2].to_u32() << 16 | d[at + 3].to_u32() << 24 }
+priv fn get64(d: [u8], at: u64) -> u64 { get32(d, at).to_u64() | get32(d, at + 4).to_u64() << 32 }
+
+/// `n` bytes from an address.
+priv fn va_bytes(at: u64, n: u64) -> Vec<u8> needs { Va } {
+    let d: Vec<u8> = Vec.filled(n, 0)
+    if !(std.os.target() is .Linux) || at == 0 || n == 0 { return d }
+    let _ = Va.read(mut d, at, n)
+    d
+}
+
+/// The text at `at`, up to the 0 that ends it.
+priv fn va_text(at: u64) -> str needs { Va } {
+    if !(std.os.target() is .Linux) || at == 0 { return "" }
+    let all: Vec<u8> = []
+    while all.len() < 200 {
+        let one: [u8; 1] = [0]
+        let _ = Va.read(mut one, at + all.len(), 1)
+        if one[0] == 0 { break }
+        all.push(if one[0] >= 32 && one[0] < 127 { one[0] } else { 32 })
+    }
+    std.bytes.to_str(all) ?? ""
+}
+
+/// Loads VA-API's libraries and finds what's needed in them. It fails if they aren't there or too old.
+///
+/// It does the same each time, and only once if it went well.
+priv fn va_find() needs { Va } fails { Error } {
+    if !(std.os.target() is .Linux) { fail Error { what: "there's no video chip here that can be used" } }
+    let table = Va.table()
+    let count: u64 = 0
+    while get64(va_bytes(table + count * 16, 16), 0) != 0 { count += 1 }
+    // The last one to be found says that all are.
+    if get64(va_bytes(table + (count - 1) * 16, 16), 8) != 0 { return }
+    let libraries: Vec<u64> = []
+    for name in [c"libva.so.2", c"libva-drm.so.2"] {
+        let l = Va.open_library(name, 2)
+        if l == 0 { fail Error { what: "VA-API isn't there: ${name.to_str() ?? "a library"} is missing" } }
+        libraries.push(l)
+    }
+    for i in 0..count {
+        let name = get64(va_bytes(table + i * 16, 8), 0)
+        let place: u64 = 0
+        for l in libraries { if place == 0 { place = Va.find_in(l, name) } }
+        if place == 0 { fail Error { what: "VA-API is too old: it has no ${va_text(name)}" } }
+        let raw: Vec<u8> = Vec.filled(8, 0)
+        set64(mut raw, 0, place)
+        let _ = Va.write(table + i * 16 + 8, raw, 8)
+    }
+}
+
+/// A card that's in use. Give it back with `close`.
+@derive(Copy)
+struct VaLink { display: u64, file: i32, card: u64 }
+
+/// Linux numbers the graphics cards from here on: `/dev/dri/renderD128`, and so on.
+priv const FIRST_CARD: u64 = 128
+priv const MOST_CARDS: u64 = 16
+
+/// Opens the card with this number.
+priv fn va_link(card: u64) -> VaLink needs { Va } fails { Error } {
+    va_find()?
+    if !(std.os.target() is .Linux) { fail Error { what: "this needs Linux" } }
+    let path = "/dev/dri/renderD$card"
+    let raw = std.bytes.of_str(path)
+    raw.push(0)
+    let file = Va.open_file(raw, 524290)
+    if file < 0 { fail Error { what: "there's no graphics card at $path, or this program may not use it" } }
+    let display = Va.display(file)
+    if display == 0 { let _ = Va.close_file(file); fail Error { what: "VA-API didn't take the card at $path" } }
+    let _ = Va.tell(display, 0, 0)
+    let major: i32 = 0
+    let minor: i32 = 0
+    let begun = Va.begin(display, mut major, mut minor)
+    let l = VaLink { display, file, card }
+    if begun != 0 { let e = va_wrong("the card at $path has no driver that works with VA-API", begun); l.close(); fail e }
+    l
+}
+
+fn VaLink.close(l: VaLink) needs { Va } {
+    if !(std.os.target() is .Linux) { return }
+    let _ = Va.end(l.display)
+    let _ = Va.close_file(l.file)
+}
+
+/// What the driver says of itself and the card, such as "Mesa Gallium driver ... for AMD Radeon RX 7900 XTX (...)".
+fn VaLink.driver(l: VaLink) -> str needs { Va } {
+    if !(std.os.target() is .Linux) { return "" }
+    va_text(Va.driver(l.display)).trim().clone()
+}
+
+/// The card's name in that, or all of it.
+fn VaLink.name(l: VaLink) -> str needs { Va } { card_name(l.driver()) }
+
+priv fn card_name(all: str) -> str {
+    let from = all.find(" for ") ?? return all.clone()
+    let rest = all[from + 5..].clone()
+    // Mesa has more about the driver in brackets behind it. Intel's says "(R)" within its own.
+    if !all.starts_with("Mesa") { return if all.starts_with("Intel iHD") { "Intel graphics" } else { rest } }
+    let to = rest.find(" (") ?? return rest
+    rest[..to].clone()
+}
+
+/// What went wrong, with what VA-API says about it.
+priv fn va_wrong(what: str, code: i32) -> Error needs { Va } {
+    if !(std.os.target() is .Linux) { return Error { what: what.clone(), code } }
+    let more = va_text(Va.mistake(code))
+    Error { what: "$what${if more == "" { "" } else { ": $more" }}", code }
+}
+
+// Kinds of video, and what can be done with them, as VA-API numbers them.
+priv const VA_ANY: i32 = -1
+priv const VA_AV1: i32 = 32
+/// To encode it, with more of the chip or less.
+priv const VA_ENCODE: i32 = 6
+priv const VA_ENCODE_LESS: i32 = 8
+/// To change a picture, such as its colours.
+priv const VA_CHANGE: i32 = 10
+
+/// Whether the card can do something with a kind of video.
+fn VaLink.can(l: VaLink, kind: i32, way: i32) -> bool needs { Va } {
+    if !(std.os.target() is .Linux) { return false }
+    let most = Va.most_ways(l.display)
+    if most <= 0 || most > 1000 { return false }
+    let all: Vec<u8> = Vec.filled(most.to_u64() * 4, 0)
+    let count: i32 = 0
+    if Va.ways(l.display, kind, mut all, mut count) != 0 || count < 0 || count > most { return false }
+    for i in 0..count.to_u64() { if get32(all, i * 4) == way.to_u32() { return true } }
+    false
+}
+
+/// How the card encodes this kind of video, or `None`. So far that's only for AV1.
+fn VaLink.encodes(l: VaLink, codec: Codec) -> Option<(i32, i32)> needs { Va } {
+    if codec != .Av1 { return .None }
+    for way in [VA_ENCODE, VA_ENCODE_LESS] { if l.can(VA_AV1, way) { return .Some((VA_AV1, way)) } }
+    .None
+}
+
+/// What the card says about one thing, or `None` if it doesn't know it.
+fn VaLink.about(l: VaLink, kind: i32, way: i32, what: u32) -> Option<u32> needs { Va } {
+    if !(std.os.target() is .Linux) { return .None }
+    let one: Vec<u8> = Vec.filled(8, 0)
+    set32(mut one, 0, what.to_u64())
+    if Va.ask(l.display, kind, way, mut one, 1) != 0 { return .None }
+    let v = get32(one, 4)
+    if v == 2147483648 { .None } else { .Some(v) }
+}

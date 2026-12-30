@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Encodes with the made-up driver for VA-API, in a container without a network. Needs Docker and FFmpeg.
+
+Usage: check.py PROCESSOR PROGRAMS DRIVER
+PROCESSOR is amd64 or arm64, PROGRAMS a folder with the examples `decode` and `encode` and with `card` from here, all for Linux, and
+DRIVER what `build` made. IMAGE is what the container is made of, debian:trixie-slim if nothing is said.
+"""
+import os, struct, subprocess, sys, tempfile, threading, zlib
+from concurrent.futures import ThreadPoolExecutor
+
+ARCH, BIN, FAKE = sys.argv[1], os.path.abspath(sys.argv[2]), os.path.abspath(sys.argv[3])
+D = tempfile.mkdtemp(prefix="va-"); NAME = f"angiogram-va-{ARCH}-{os.getpid()}"; bad = []; lock, count = threading.Lock(), [0]
+
+def check(ok, what, more=""):
+    print(("ok   " if ok else "BAD  ") + what, "" if ok else more, flush=True)
+    if not ok: bad.append(what)
+def run(program, *args, given="/dev/null", to="/dev/null", say="", driver=True):
+    """What the program said, how it ended, and what the driver noted. It reads and writes files, as pipes into containers are slow."""
+    with lock: count[0] += 1; log = f"log{count[0]}"
+    open(f"{D}/{log}", "w").close()
+    env = ["-e", "LD_LIBRARY_PATH=/fake"] if driver else []
+    r = subprocess.run(["docker", "exec", "-i", "-w", "/work", *env, "-e", "VAFAKE=" + say, "-e", "VAFAKE_LOG=/work/" + log, NAME, "sh", "-c", 'i=$1 o=$2; shift 2; exec "$@" <"$i" >"$o"', "sh", given, to, "/programs/" + program, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=100)
+    return r.stderr.decode().strip(), r.returncode, open(f"{D}/{log}").read()
+def misused(log): return [l for l in log.splitlines() if l.startswith("MISUSE")]
+films = {}
+def film(w, h, n):
+    """Test pictures: a file, and what the chip should get."""
+    with lock: mine = films.setdefault((w, h, n), {"lock": threading.Lock()})
+    with mine["lock"]:
+        if "sums" in mine: return mine["file"], mine["sums"]
+        file = f"film-{w}-{h}-{n}.y4m"; subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={w}x{h}:rate=60", "-frames:v", str(n), "-pix_fmt", "yuv420p", f"{D}/{file}"], check=True)
+        sums = []; size = w * h * 3 // 2
+        with open(f"{D}/{file}", "rb") as f:
+            f.readline()
+            for _ in range(n):
+                f.read(6); p = f.read(size); mixed = bytearray(w * h // 2); mixed[0::2] = p[w * h:w * h * 5 // 4]; mixed[1::2] = p[w * h * 5 // 4:]
+                sums.append("%08x" % zlib.crc32(mixed, zlib.crc32(p[:w * h])))
+        mine["file"], mine["sums"] = "/work/" + file, sums; return mine["file"], sums
+def ivf(data):
+    """Puts what comes in one go into an IVF file, picture by picture."""
+    at, begins = 0, []
+    while at < len(data):
+        kind = data[at] >> 3 & 15; n = k = 0; p = at + 1
+        while True:
+            n |= (data[p] & 127) << 7 * k; k += 1; p += 1
+            if not data[p - 1] & 128: break
+        if kind == 2: begins.append(at)
+        at = p + n
+    all = [data[a:b] for a, b in zip(begins, begins[1:] + [len(data)])]
+    return struct.pack("<4sHH4sHHIIII", b"DKIF", 0, 32, b"AV01", 64, 64, 60, 1, len(all), 0) + b"".join(struct.pack("<IQ", len(p), i) + p for i, p in enumerate(all)), all
+def shown(name, data, n, w, h):
+    """The decoder here and FFmpeg's have to show the same pictures, and as many as went in. How large they are, too."""
+    file, all = ivf(data); path = f"{D}/{name}.ivf"; open(path, "wb").write(file)
+    said, code, _ = run("decode", "nochip", given=f"/work/{name}.ivf", to=f"/work/{name}.y4m", driver=False)
+    if code or len(all) != n: return f"{len(all)} packets, {code} {said[:200]}"
+    a = subprocess.run(["ffmpeg", "-v", "error", "-i", f"{D}/{name}.y4m", "-f", "framemd5", "-"], capture_output=True)
+    b = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-f", "framemd5", "-"], capture_output=True)
+    x, y = [[l.split()[-1] for l in r.stdout.decode().splitlines() if not l.startswith("#")] for r in (a, b)]
+    with open(f"{D}/{name}.y4m", "rb") as f: head = f.readline().decode().split()
+    os.remove(f"{D}/{name}.y4m")
+    if x != y or len(x) != n: return f"{len(x)} and {len(y)} pictures, {sum(p == q for p, q in zip(x, y))} the same; {b.stderr.decode()[:300]}"
+    if len(set(x)) < 2: return "all pictures are the same"
+    return "" if (head[1], head[2]) == (f"W{w}", f"H{h}") else f"they're {head[1]} by {head[2]}, not {w} by {h}"
+
+def encoded(name, w, h, say="", made=None, live=False, n=27, rate="6000000"):
+    y4m, sums = film(w, h, n); mw, mh = made or (w, h); label = f"{name}, {w} by {h}"; file = name.replace(" ", "-") + f"-{w}"
+    said, code, log = run("encode", f"/work/{file}.obu", rate, "av1", *(["live"] if live else []), given=y4m, say=say)
+    if code or misused(log): check(False, label, f"{code} {said} {misused(log)[:4]}"); return
+    got = [l.split()[-1] for l in log.splitlines() if l.startswith("picture")]
+    if got != sums: check(False, label, f"the chip got other pictures: {len(got)} of {n}, {sum(a == b for a, b in zip(got, sums))} the same"); return
+    if (made is not None) != (f"make it {mw} by {mh}" in said): check(False, label, f"it doesn't say how large it is: {said}"); return
+    wrong = shown(file, open(f"{D}/{file}.obu", "rb").read(), n, mw, mh); check(not wrong, label, wrong)
+
+def fails(name, words, say="", w=640, h=360, driver=True):
+    """It has to end by itself, say why, and leave nothing behind."""
+    y4m, _ = film(w, h, 30); said, code, log = run("encode", "/work/none.obu", "4000000", "av1", given=y4m, say=say, driver=driver)
+    check(code == 1 and all(x in said for x in words) and not misused(log), name, f"{code} {said} {misused(log)[:4]}")
+
+def card(name, say=""):
+    file = name.replace(" ", "-"); said, code, log = run("card", "pretend", file, say=say); wrong = [l for l in said.splitlines() if l.startswith("BAD")]
+    ok = not code and not misused(log) and not wrong; more = f"{code} {wrong[:4]} {misused(log)[:4]} {said[-300:]}"
+    # Both cards encode the same 60 shared pictures. Their colours are told once for each, and the bitrate is told as it changes.
+    if ok and log.count("changed: 1920 by 1080, colours 1 1 1") != 120: ok, more = False, "shared pictures weren't changed"
+    if ok and log.count("shared: 1984 by 1088") + log.count("shared: 1920 by 1088") != 6: ok, more = False, "shared pictures weren't kept"
+    if ok and log.count("bitrate 3000 from 60, 60 a second") != 2: ok, more = False, "the bitrate wasn't changed"
+    check(ok, name, more)
+    if not ok: return
+    for number in (128, 129):
+        wrong = shown(f"{file}-{number}", open(f"{D}/{file}-{number}-shared.obu", "rb").read(), 60, 1920, 1080 if "intel" in say else 1082); check(not wrong, f"{name}: what card {number} made", wrong)
+
+image = os.environ.get("IMAGE", "debian:trixie-slim")
+subprocess.run(["docker", "run", "-d", "--rm", "--pull=never", "--platform", f"linux/{ARCH}", "--network", "none", "--name", NAME, "--entrypoint", "sh", "-v", f"{BIN}:/programs:ro", "-v", f"{FAKE}:/fake:ro", "-v", f"{D}:/work", image, "-c", "mkdir -p /dev/dri; echo > /dev/dri/renderD128; echo > /dev/dri/renderD129; sleep 1200"], check=True, stdout=subprocess.DEVNULL)
+try:
+    jobs = [
+        lambda: encoded("as AMD does it", 1920, 1080, made=(1920, 1082)), lambda: encoded("as AMD does it", 1280, 720), lambda: encoded("as AMD does it", 3440, 1440, made=(3456, 1440), n=8),
+        lambda: encoded("as AMD does it live", 1920, 1080, made=(1920, 1082), live=True), lambda: encoded("as AMD does it", 5120, 1440, n=8), lambda: encoded("as AMD does it", 3840, 1080, made=(3840, 1082), n=8),
+        lambda: encoded("as Intel does it", 1920, 1080, say="intel"), lambda: encoded("as Intel does it", 1366, 768, say="intel"), lambda: encoded("as Intel does it live", 5120, 1440, say="intel", live=True, n=8),
+        lambda: encoded("with little of the chip", 1280, 720, say="intel less"), lambda: encoded("only with the same bitrate", 1280, 720, say="cbr"), lambda: encoded("with its own marks", 1280, 720, say="timed"),
+        lambda: encoded("in parts", 1280, 720, say="parts"), lambda: encoded("a slow chip", 1280, 720, say="slow"), lambda: encoded("more than 256 pictures", 128, 64, n=300),
+        lambda: fails("no VA-API", ["libva.so.2 is missing"], driver=False), lambda: fails("no driver for the card", ["no graphics card here"], say="nodriver"), lambda: fails("no AV1", ["no encoder for AV1"], say="noav1"),
+        lambda: fails("a chip for small pictures", ["can't encode pictures of 1280 by 720"], say="small", w=1280, h=720), lambda: fails("a chip that refuses one", ["refused a picture"], say="refuses"),
+        lambda: fails("a chip that breaks one", ["didn't make a picture"], say="broken"),
+        lambda: card("two cards"), lambda: card("two cards of Intel", say="intel"),
+    ]
+    with ThreadPoolExecutor(6) as pool:
+        for r in [pool.submit(j) for j in jobs]:
+            try: r.result()
+            except Exception as e: check(False, "a test itself", repr(e)[:400])
+    for name, say, word in [("no sharing", "noshare", "can't use this shared picture"), ("no change of colours", "nochange", "can't change colours")]:
+        said, code, log = run("card", "pretend", "none", say=say); check(code == 1 and said.count("BAD ") == 2 and word in said and not misused(log), name, f"{code} {said[-500:]} {misused(log)[:4]}")
+finally:
+    subprocess.run(["docker", "kill", NAME], stdout=subprocess.DEVNULL); subprocess.run(["rm", "-rf", D])
+print(f"\n{len(bad)} went wrong" if bad else "\nall went well"); sys.exit(bool(bad))

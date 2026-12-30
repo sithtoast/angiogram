@@ -1,7 +1,7 @@
-/* Passes calls on to NVIDIA's driver. A program that is linked with the driver's libraries doesn't start on a computer without
-   them, so they're only looked for while it runs, and Blood can't call an address that it finds then. So each function here
-   calls what a table has for it, and does nothing else. `nvidia_find` in src/nvidia.blood fills the tables. Until then each
-   function only answers 999, CUDA's "unknown", or no address.
+/* Passes calls on to NVIDIA's driver, and to VA-API for AMD's and Intel's. A program that is linked with their libraries doesn't
+   start on a computer without them, so they're only looked for while it runs, and Blood can't call an address that it finds
+   then. So each function here calls what a table has for it, and does nothing else. `nvidia_find` in src/nvidia.blood and
+   `va_find` in src/va.blood fill the tables. Until then each function only answers 999, CUDA's "unknown", or no address.
 
    Addresses are numbers here, as they are in Blood. A GUID, which has 16 bytes, is handed over like two numbers of 8. */
 
@@ -80,3 +80,41 @@ LISTED(LIST_CALL)
 
 HIDDEN at angiogram_nvidia_table(void) { return (at)named; }
 HIDDEN at angiogram_nvidia_encoder_table(void) { return (at)listed; }
+
+/* VA-API's, found by their names in its two libraries. */
+#define VA(X) \
+    X(vaGetDisplayDRM, at, (int32_t a), (a)) \
+    X(vaSetInfoCallback, at, (at a, at b, at c), (a, b, c)) \
+    X(vaInitialize, int32_t, (at a, at b, at c), (a, b, c)) \
+    X(vaTerminate, int32_t, (at a), (a)) \
+    X(vaErrorStr, at, (int32_t a), (a)) \
+    X(vaQueryVendorString, at, (at a), (a)) \
+    X(vaMaxNumEntrypoints, int32_t, (at a), (a)) \
+    X(vaQueryConfigEntrypoints, int32_t, (at a, int32_t b, at c, at d), (a, b, c, d)) \
+    X(vaGetConfigAttributes, int32_t, (at a, int32_t b, int32_t c, at d, int32_t e), (a, b, c, d, e)) \
+    X(vaCreateConfig, int32_t, (at a, int32_t b, int32_t c, at d, int32_t e, at f_), (a, b, c, d, e, f_)) \
+    X(vaDestroyConfig, int32_t, (at a, uint32_t b), (a, b)) \
+    X(vaCreateSurfaces, int32_t, (at a, uint32_t b, uint32_t c, uint32_t d, at e, uint32_t f_, at g, uint32_t h), (a, b, c, d, e, f_, g, h)) \
+    X(vaDestroySurfaces, int32_t, (at a, at b, int32_t c), (a, b, c)) \
+    X(vaCreateContext, int32_t, (at a, uint32_t b, int32_t c, int32_t d, int32_t e, at f_, int32_t g, at h), (a, b, c, d, e, f_, g, h)) \
+    X(vaDestroyContext, int32_t, (at a, uint32_t b), (a, b)) \
+    X(vaCreateBuffer, int32_t, (at a, uint32_t b, int32_t c, uint32_t d, uint32_t e, at f_, at g), (a, b, c, d, e, f_, g)) \
+    X(vaDestroyBuffer, int32_t, (at a, uint32_t b), (a, b)) \
+    X(vaMapBuffer, int32_t, (at a, uint32_t b, at c), (a, b, c)) \
+    X(vaUnmapBuffer, int32_t, (at a, uint32_t b), (a, b)) \
+    X(vaBeginPicture, int32_t, (at a, uint32_t b, uint32_t c), (a, b, c)) \
+    X(vaRenderPicture, int32_t, (at a, uint32_t b, at c, int32_t d), (a, b, c, d)) \
+    X(vaEndPicture, int32_t, (at a, uint32_t b), (a, b)) \
+    X(vaSyncSurface, int32_t, (at a, uint32_t b), (a, b)) \
+    X(vaCreateImage, int32_t, (at a, at b, int32_t c, int32_t d, at e), (a, b, c, d, e)) \
+    X(vaDestroyImage, int32_t, (at a, uint32_t b), (a, b)) \
+    X(vaPutImage, int32_t, (at a, uint32_t b, uint32_t c, int32_t d, int32_t e, uint32_t f_, uint32_t g, int32_t h, int32_t i, uint32_t j, uint32_t k), (a, b, c, d, e, f_, g, h, i, j, k))
+
+#define VA_ROW(name, answer, takes, gives) { #name, 0 },
+#define VA_NAME(name, answer, takes, gives) name,
+#define VA_CALL(name, answer, takes, gives) PASS(va, answer, sizeof(answer) == 8 ? 0 : 999, name, takes, gives)
+enum { VA(VA_NAME) VA_COUNT };
+static struct row va[] = { VA(VA_ROW) { 0, 0 } };
+VA(VA_CALL)
+
+HIDDEN at angiogram_va_table(void) { return (at)va; }

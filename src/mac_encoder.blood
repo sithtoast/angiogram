@@ -63,6 +63,11 @@ fn MacEncoder.set_up(mut e: MacEncoder) -> Option<str> needs { Mac } {
     .None
 }
 
+fn MacEncoder.set_bitrate(mut e: MacEncoder, bitrate: u64) needs { Mac } fails { Error } {
+    if !(std.os.target() is .MacOs) { return }
+    if !set_number(e.session, c"AverageBitRate", bitrate) { fail Error { what: "the chip refused the bitrate" } }
+}
+
 /// Hands over a picture, whose colours are `Nv12`.
 fn MacEncoder.push(mut e: MacEncoder, bright: [u8], colour: [u8], at: i64, key: bool) needs { Mac } fails { Error } {
     if !(std.os.target() is .MacOs) { return }

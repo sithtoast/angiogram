@@ -131,3 +131,32 @@ test "damaged data is refused" {
     assert mark_units(mut fine.view_of_mut(), .H264)?
     assert fine == [0, 0, 0, 1, 101, 1]
 }
+
+test "the bitrate can change on the way" {
+    provide { Chip } {
+        let e = open_encoder(Options { width: 640, height: 360, bitrate: 4000000, live: true, key_seconds: 60 })?
+        defer e.close()
+        let bits: [u64; 2] = [0; 2]
+        for n in 0..240 {
+            if n == 120 { e.set_bitrate(400000)? }
+            // Noise, which takes as many bits as there are.
+            let p = slope(640, 360, n)
+            let x: u64 = n + 1
+            for i in 0u64..640 * 360 { x = (x * 1103515245 + 12345) % 2147483648; p[i] = (16 + x / 65536 % 200).to_u8() }
+            e.push(p, n.to_i64() * 3000)?
+            while e.take()? is .Some(k) { assert (k.width, k.height) == (640, 360); let half: u64 = if k.at < 120 * 3000 { 0 } else { 1 }; bits[half] += k.data.len() }
+        }
+        e.finish()?
+        while e.take()? is .Some(k) { let half: u64 = if k.at < 120 * 3000 { 0 } else { 1 }; bits[half] += k.data.len() }
+        assert bits[1] * 2 < bits[0]
+    }
+}
+
+test "a Mac's chip takes no pictures that are shared on Linux" {
+    provide { Chip } {
+        let e = open_encoder(Options { width: 320, height: 240 })?
+        defer e.close()
+        let said = try { let _ = e.add_shared(Shared { width: 320, height: 240, format: 0, modifier: 0, parts: [] })?; "" } catch { Error { what, .. } => what }
+        assert said.contains("memory")
+    }
+}
