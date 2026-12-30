@@ -12,7 +12,7 @@ try() {
     what=$1; shift; log=$(mktemp "$work/log.XXXXXX")
     if "$@" >"$log" 2>&1; then echo "ok      $what"; else echo "FAILED  $what"; tail -n 40 "$log" | sed 's/^/        /'; touch "$work/failed"; fi
 }
-mkdir -p "$work/angiogram/test" "$work/user/src" && cp -R package.blood workspace.blood src lib examples "$work/angiogram/" && cp -R test/va "$work/angiogram/test/" && cd "$work/angiogram" && git init -q && git add -A &&
+mkdir -p "$work/angiogram/test" "$work/user/src" && cp -R package.blood workspace.blood src lib examples "$work/angiogram/" && cp -R test/va test/windows "$work/angiogram/test/" && cd "$work/angiogram" && git init -q && git add -A &&
     git -c user.name=check -c user.email=check@localhost -c commit.gpgsign=false commit -qm check && commit=$(git rev-parse HEAD) || { echo "check: can't make a copy" >&2; exit 1; }
 
 try "the tests pass" blood test

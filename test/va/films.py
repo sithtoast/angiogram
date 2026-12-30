@@ -39,7 +39,10 @@ def make(name, path):
     """The film as an IVF file, made next to `path`."""
     size, n, how, more = {**FILMS, **LARGE}[name]
     def one(size, to):
-        film = ["-f", "lavfi", "-i", f"testsrc2=size={size}:rate=30,{more.get('filters', PLAIN)}", "-frames:v", str(n), "-pix_fmt", "yuv420p10le" if more.get("deep") else "yuv420p"]
+        w, h = map(int, size.split("x")); dots = "yuv420p10le" if more.get("deep") else "yuv420p"; filters = more.get("filters", PLAIN)
+        # FFmpeg's test pictures only come in even sizes with these colours, so for an odd one, they're a dot larger and get cut.
+        if w % 2 or h % 2: filters += f",format={dots},crop={w}:{h}:0:0:exact=1"
+        film = ["-f", "lavfi", "-i", f"testsrc2=size={w + w % 2}x{h + h % 2}:rate=30,{filters}", "-frames:v", str(n), "-pix_fmt", dots]
         if name.startswith("AV1"): todo = [["-c:v", "libsvtav1", "-preset", "8", "-crf", "40", *how]]
         else: rest = ["-c:v", "libvpx-vp9", "-b:v", "600k", "-cpu-used", "4", *how]; todo = [rest] if "-deadline" in how else [rest + ["-passlogfile", to, "-pass", str(k)] for k in (1, 2)]
         for t in todo: subprocess.run(["ffmpeg", "-v", "error", "-y", *film, *t, "-f", "ivf", to], check=True, stderr=subprocess.DEVNULL, env={**os.environ, "SVT_LOG": "1"})
