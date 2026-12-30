@@ -4,7 +4,7 @@
 /// it decides. Each picture is made from the one before, so none waits for others.
 ///
 /// Pictures go round a few places on the card, as `Nv12`. Those from the computer's memory are copied there, and the card itself
-/// turns those that are on it already into that.
+/// turns those that are on it already into that. Where a card can't, but its encoder takes them as they are, it gets them like that.
 namespace angiogram
 
 linear struct VaEncoder {
@@ -21,6 +21,9 @@ linear struct VaEncoder {
     into: Vec<u32>,
     out: Vec<u32>,
     about: Vec<Under>,
+    /// Kinds of colours that the encoder takes, as VA-API adds them up, and whether shared pictures go to it as they are.
+    takes: u32,
+    direct: bool,
     /// Two pictures as decoders will see them, in turn, and which of them is the last.
     seen: Vec<u32>,
     last: u64,
@@ -43,11 +46,11 @@ linear struct VaEncoder {
 }
 
 @derive(Copy)
-priv struct Under { at: i64 = 0, key: bool = false }
+priv struct Under { at: i64 = 0, key: bool = false, picture: u32 = 0 }
 
 /// A picture of someone else's on the card.
 @derive(Copy)
-priv struct SharedPicture { number: u64, picture: u32, light: bool }
+priv struct SharedPicture { number: u64, picture: u32, colours: u32, light: bool }
 
 priv const VA_PLACES: u64 = 4
 
@@ -92,7 +95,7 @@ priv fn va_encoder_on(options: Options, card: u64) -> VaEncoder needs { Va } fai
     let level = av1_level(options.width, options.height, options.rate, options.bitrate)
     let plan = Av1Plan { w: options.width, h: options.height, level, tone: if options.colors == .Hd { [1, 1, 1] } else { [6, 1, 6] } }
     let e = VaEncoder {
-        link, options, config: VA_NONE, work: VA_NONE, change_config: VA_NONE, change: VA_NONE, areas: 0, into: [], out: [], about: Vec.filled(VA_PLACES, Under {}),
+        link, options, config: VA_NONE, work: VA_NONE, change_config: VA_NONE, change: VA_NONE, areas: 0, into: [], out: [], about: Vec.filled(VA_PLACES, Under {}), takes: 0, direct: false,
         seen: [], last: 0, image: [], plan, told: false, since_key: 0, w: options.width, h: options.height, sent: 0, read: 0, ended: false, done: [], shared: [], next_shared: 1,
     }
     let failed: Option<Error> = try { e.set_up()?; .None } catch { Error { what, code } => .Some(Error { what, code }) }
@@ -115,6 +118,7 @@ fn VaEncoder.set_up(mut e: VaEncoder) needs { Va } fails { Error } {
     let most_w = l.about(kind, way, 18) ?? 0
     let most_h = l.about(kind, way, 19) ?? 0
     if most_w > 0 && o.width > most_w.to_u64() || most_h > 0 && o.height > most_h.to_u64() { fail Error { what: "the ${l.name()} can't encode pictures of ${o.width} by ${o.height}" } }
+    e.takes = l.about(kind, way, 0) ?? 0
     // What it says of AV1's headers. Mesa writes most of them anew, and Intel's driver only changes a few places.
     if l.about(kind, way, 54) is .Some(v) {
         e.plan.tile_bytes = (v & 3).to_u64() + 1
@@ -159,7 +163,7 @@ fn VaEncoder.set_up(mut e: VaEncoder) needs { Va } fails { Error } {
 fn VaEncoder.push(mut e: VaEncoder, bright: [u8], colour: [u8], at: i64, key: bool) needs { Va } fails { Error } {
     let place = e.next_place()?
     e.put(bright, colour, place)?
-    e.encode(place, at, key)?
+    e.encode(place, e.into[place], at, key)?
 }
 
 fn VaEncoder.push_shared(mut e: VaEncoder, number: u64, at: i64, key: bool) needs { Va } fails { Error } {
@@ -167,8 +171,17 @@ fn VaEncoder.push_shared(mut e: VaEncoder, number: u64, at: i64, key: bool) need
     for s in e.shared { if s.number == number { from = .Some(s) } }
     let .Some(s) = from else { fail Error { what: "there's no shared picture with the number $number" } }
     let place = e.next_place()?
-    e.turn_into(s, place)?
-    e.encode(place, at, key)?
+    if e.change == VA_NONE && !e.direct {
+        try { e.begin_changes()? } catch {
+            Error { what, code } => {
+                // Some of Intel's drivers can't, but their encoder mixes red, green and blue itself: only in the way of HD, and only
+                // with 8 bits, as it makes a video with 10 out of pictures with 10.
+                if s.colours != 0x20000 || e.takes & s.colours == 0 || e.options.colors != .Hd { fail Error { what, code } }
+                e.direct = true
+            }
+        }
+    }
+    if e.direct { e.encode(place, s.picture, at, key)? } else { e.turn_into(s, place)?; e.encode(place, e.into[place], at, key)? }
 }
 
 /// A place that's free. If all are taken, the oldest has to get out first.
@@ -294,7 +307,7 @@ fn VaEncoder.add_shared(mut e: VaEncoder, p: Shared) -> u64 needs { Va } fails {
     if made != 0 { fail e.wrong("can't use this shared picture", made) }
     let number = e.next_shared
     e.next_shared += 1
-    e.shared.push(SharedPicture { number, picture: get32(one, 0), light })
+    e.shared.push(SharedPicture { number, picture: get32(one, 0), colours, light })
     number
 }
 
@@ -302,28 +315,33 @@ fn VaEncoder.drop_shared(mut e: VaEncoder, number: u64) needs { Va } {
     if !(std.os.target() is .Linux) { return }
     for i in 0..e.shared.len() {
         if e.shared[i].number != number { continue }
+        // The chip may still be reading it.
+        for k in e.read..e.sent { if e.about[k % VA_PLACES].picture == e.shared[i].picture { let _ = Va.wait(e.link.display, e.shared[i].picture) } }
         let _ = Va.end_pictures(e.link.display, listed([e.shared[i].picture]), 1)
         let _ = e.shared.remove(i) ?? return
         return
     }
 }
 
+/// Gets the card ready to change colours.
+fn VaEncoder.begin_changes(mut e: VaEncoder) needs { Va } fails { Error } {
+    if !(std.os.target() is .Linux) { return }
+    let l = e.link
+    if e.change_config == VA_NONE {
+        let config: u32 = VA_NONE
+        let made = Va.new_config(l.display, VA_ANY, VA_CHANGE, [], 0, mut config)
+        if made != 0 { fail e.wrong("can't change colours", made) }
+        e.change_config = config
+    }
+    let work: u32 = VA_NONE
+    let begun = Va.new_work(l.display, e.change_config, e.across().to_i32(), e.down().to_i32(), 0, [], 0, mut work)
+    if begun != 0 { fail e.wrong("can't change colours", begun) }
+    e.change = work
+}
+
 /// Has the card turn a shared picture into `Nv12` in one of the places.
 fn VaEncoder.turn_into(mut e: VaEncoder, s: SharedPicture, place: u64) needs { Va } fails { Error } {
     if !(std.os.target() is .Linux) { return }
-    let l = e.link
-    if e.change == VA_NONE {
-        if e.change_config == VA_NONE {
-            let config: u32 = VA_NONE
-            let made = Va.new_config(l.display, VA_ANY, VA_CHANGE, [], 0, mut config)
-            if made != 0 { fail e.wrong("can't change colours", made) }
-            e.change_config = config
-        }
-        let work: u32 = VA_NONE
-        let begun = Va.new_work(l.display, e.change_config, e.across().to_i32(), e.down().to_i32(), 0, [], 0, mut work)
-        if begun != 0 { fail e.wrong("can't change colours", begun) }
-        e.change = work
-    }
     if e.areas == 0 {
         // Where they begin, and how large they are. Both are the same, so nothing is stretched.
         e.areas = Va.room(1, 16)
@@ -463,8 +481,8 @@ priv fn va_header(mut notes: Vec<(i32, Vec<u8>)>, what: u64, move d: Vec<u8>) {
     notes.push((VA_HEADER, move d))
 }
 
-/// Has the chip encode what's in a place.
-fn VaEncoder.encode(mut e: VaEncoder, place: u64, at: i64, key: bool) needs { Va } fails { Error } {
+/// Has the chip encode a picture, and put what comes out in a place.
+fn VaEncoder.encode(mut e: VaEncoder, place: u64, picture: u32, at: i64, key: bool) needs { Va } fails { Error } {
     if !(std.os.target() is .Linux) { return }
     let o = e.options
     let key = key || e.sent == 0 || e.since_key >= o.key_seconds * o.rate
@@ -493,11 +511,11 @@ fn VaEncoder.encode(mut e: VaEncoder, place: u64, at: i64, key: bool) needs { Va
     // If this goes wrong, the next one can't be made from it.
     e.since_key = std.u64.MAX
     e.told = false
-    e.hand_over(e.work, e.into[place], notes, "refused a picture")?
+    e.hand_over(e.work, picture, notes, "refused a picture")?
     e.told = true
     e.last = slot
     e.since_key = since + 1
-    e.about[place] = Under { at, key }
+    e.about[place] = Under { at, key, picture }
     e.sent += 1
 }
 
@@ -506,10 +524,10 @@ fn VaEncoder.read_next(mut e: VaEncoder) -> Packet needs { Va } fails { Error } 
     if !(std.os.target() is .Linux) { fail Error { what: "this needs Linux" } }
     let place = e.read % VA_PLACES
     let l = e.link
-    let Under { at, key } = e.about[place]
+    let Under { at, key, picture } = e.about[place]
     // Whatever happens, this one is over.
     e.read += 1
-    let waited = Va.wait(l.display, e.into[place])
+    let waited = Va.wait(l.display, picture)
     if waited != 0 { fail e.wrong("didn't finish a picture", waited) }
     let from: u64 = 0
     let opened = Va.open_note(l.display, e.out[place], mut from)
@@ -549,10 +567,10 @@ fn VaEncoder.take(mut e: VaEncoder) -> Option<Packet> needs { Va } fails { Error
 fn VaEncoder.finish(mut e: VaEncoder) { e.ended = true }
 
 fn VaEncoder.close(move e: VaEncoder) needs { Va } {
-    let VaEncoder { link, config, work, change_config, change, areas, into, out, seen, image, shared, sent, read, .. } = move e
+    let VaEncoder { link, config, work, change_config, change, areas, into, out, about, seen, image, shared, sent, read, .. } = move e
     if !(std.os.target() is .Linux) { return }
     // The chip has to be done with what's thrown away.
-    for i in read..sent { let _ = Va.wait(link.display, into[i % VA_PLACES]) }
+    for i in read..sent { let _ = Va.wait(link.display, about[i % VA_PLACES].picture) }
     for n in out { let _ = Va.end_note(link.display, n) }
     if !image.is_empty() { let _ = Va.end_image(link.display, get32(image, 0)) }
     if change != VA_NONE { let _ = Va.end_work(link.display, change) }

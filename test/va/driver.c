@@ -12,7 +12,7 @@
    "intel" (it only changes some places in the headers, as Intel's driver does; else it makes them anew for squares of 64 by 16, as
    AMD's cards of 2022 do), "less" (it encodes with less of the chip), "cbr" (only with the same bitrate), "timed" (it begins each
    picture with its mark), "parts" (the data comes in parts), "refuses" (the 25th picture isn't taken), "broken" (the 25th picture can't
-   be used), "noshare" (it doesn't take shared pictures), "slow" (5 ms for each). */
+   be used), "nostart" (it says that it changes colours, but doesn't begin to, as Intel's driver in Fedora), "noshare" (it doesn't take shared pictures), "slow" (5 ms for each). */
 #define _GNU_SOURCE
 #include <stdarg.h>
 #include <stddef.h>
@@ -150,7 +150,7 @@ OUT int vaDestroySurfaces(void *dpy, uint32_t *list, int n) { CHECK; for (int i 
 static struct { uint32_t work, into, list[64]; int n; } now;
 static struct { int w, h, pictures, since, ready, bits, rate; uint32_t slots[8]; } enc;
 OUT int vaCreateContext(void *dpy, uint32_t config, int w, int h, int flag, uint32_t *list, int n, uint32_t *out) {
-    CHECK; GET(c, CONFIG, config); int way = c->way; if (way != 10 && flag != 1) MISUSE("flags %d", flag);
+    CHECK; GET(c, CONFIG, config); int way = c->way; if (way != 10 && flag != 1) MISUSE("flags %d", flag); if (way == 10 && is("nostart")) return -1;
     if (w % 64 || h % 64) MISUSE("work on %d by %d", w, h);
     for (int i = 0; i < n; i++) if (!get(PICTURE, list[i], __func__)) return 6;
     *out = add(WORK); Thing *t = &things[*out & 65535]; t->way = way; t->w = w; t->h = h; if (way != 10) memset(&enc, 0, sizeof enc); return 0;
@@ -254,7 +254,10 @@ static int encode(Thing *work) {
     int cols = (w + 63) / 64, rows = (h + 63) / 64, across = U8(pic, 260), down = U8(pic, 261), sum = 0; for (int i = 0; i < across; i++) sum += U16(pic, 264 + i * 2) + 1; if (sum != cols || !across || across > 64) MISUSE("tiles across");
     sum = 0; for (int i = 0; i < down; i++) sum += U16(pic, 390 + i * 2) + 1; if (sum != rows || !down || down > 64) MISUSE("tiles down"); if (U8(piece, 0) || U8(piece, 1) != across * down - 1) MISUSE("the piece");
     /* What it was given. */
-    Thing *in = &things[now.into & 65535]; uint32_t sum_in = 0; for (int y = 0; y < h; y++) sum_in = crc(sum_in, in->d + y * in->w, w); for (int y = 0; y < h / 2; y++) sum_in = crc(sum_in, in->d + (in->h + y) * in->w, w);
+    Thing *in = &things[now.into & 65535]; uint32_t sum_in = 0; uint8_t *row = malloc(w * 4);
+    if (in->file) { /* As Intel's encoder can: red, green and blue, straight from someone else. */ if (!is("intel") || in->format != 0x20000) MISUSE("a shared picture that it can't encode"); if (w > in->w || h > in->h) MISUSE("a shared picture that's too small"); if (n % 8 == 0) for (int y = 0; y < h; y++) { if (pread(in->file, row, w * 4, in->offset + (off_t)y * in->pitch) != w * 4) { MISUSE("a shared picture is too short"); break; } sum_in = crc(sum_in, row, w * 4); } NOTE("straight: %d by %d", w, h); }
+    else { for (int y = 0; y < h; y++) sum_in = crc(sum_in, in->d + y * in->w, w); for (int y = 0; y < h / 2; y++) sum_in = crc(sum_in, in->d + (in->h + y) * in->w, w); }
+    free(row);
     NOTE("picture %d: %s, order %d, %08x", n, key ? "key" : "from others", order, sum_in);
 
     Thing *to = get(BUFFER, U32(pic, 8), __func__); if (!to) return 7; if (to->type != 21 || to->busy || to->open) MISUSE("its data has no place"); if (to->n < (size_t)w * h) MISUSE("its place is small");

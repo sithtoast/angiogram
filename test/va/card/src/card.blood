@@ -245,12 +245,15 @@ fn try_card(card: u64, pretend: bool, to: str, mut bad: u64) needs { angiogram.C
         try { let t = from_memory(card, w, h, 60, 20000000, 0)?; if to != "" { keep(t, "$to-$card-$w.obu") }; tell("from memory", t, w, h, false, pretend, mut bad) } catch { angiogram.Error { what, .. } => { say("BAD  from memory, $w x $h: $what"); bad += 1 } }
     }
     try {
-        let t = from_memory(card, 1920, 1080, 120, 30000000, 3000000)?
-        let (keys, before, after): (Vec<u64>, u64, u64) = ([], 0, 0)
-        // Some pictures to get used to it don't count.
-        for i in 0..t.packets.len() { if t.packets[i].key { keys.push(i) }; if i >= 20 && i < 60 { before += t.packets[i].data.len() }; if i >= 80 { after += t.packets[i].data.len() } }
-        say("${verdict(keys == [0u64, 60], mut bad)} a keyframe when asked for: at $keys, and it should be [0, 60]")
-        say("${verdict(pretend || after < before, mut bad)} another bitrate on the way: ${before * 8 * 60 / 40 / 1000} kbit/s of 30000, then ${after * 8 * 60 / 40 / 1000} of 3000")
+        let t = from_memory(card, 1920, 1080, 240, 30000000, 3000000)?
+        let keys: Vec<u64> = []
+        for i in 0..t.packets.len() { if t.packets[i].key { keys.push(i) } }
+        say("${verdict(keys == [0u64, 120], mut bad)} a keyframe when asked for: at $keys, and it should be [0, 120]")
+        // Thousands of bits a second, for each half second. It has one to get to the new bitrate, with the keyframe in it.
+        let halves: Vec<u64> = []
+        for h in 0..t.packets.len() / 30 { let n: u64 = 0; for i in h * 30..h * 30 + 30 { n += t.packets[i].data.len() }; halves.push(n * 8 * 2 / 1000) }
+        let last = if halves.len() < 8 { 0 } else { (halves[6] + halves[7]) / 2 }
+        say("${verdict(pretend || last > 0 && last <= 4500, mut bad)} another bitrate on the way, 30000 and then 3000 kbit/s: each half second had $halves")
     } catch { angiogram.Error { what, .. } => { say("BAD  another bitrate: $what"); bad += 1 } }
     let file: i32 = if pretend { 0 } else { screens_of(card) ?? -1 }
     if file < 0 { say("     its pictures can't be reached, so nothing is shared"); return }

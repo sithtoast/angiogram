@@ -80,9 +80,9 @@ def card(name, say=""):
     file = name.replace(" ", "-"); said, code, log = run("card", "pretend", file, say=say); wrong = [l for l in said.splitlines() if l.startswith("BAD")]
     ok = not code and not misused(log) and not wrong; more = f"{code} {wrong[:4]} {misused(log)[:4]} {said[-300:]}"
     # Both cards encode the same 60 shared pictures. Their colours are told once for each, and the bitrate is told as it changes.
-    if ok and log.count("changed: 1920 by 1080, colours 1 1 1") != 120: ok, more = False, "shared pictures weren't changed"
+    if ok and log.count("straight: 1920 by 1080" if "nostart" in say else "changed: 1920 by 1080, colours 1 1 1") != 120: ok, more = False, "shared pictures weren't changed"
     if ok and log.count("shared: 1984 by 1088") + log.count("shared: 1920 by 1088") != 6: ok, more = False, "shared pictures weren't kept"
-    if ok and log.count("bitrate 3000 from 60, 60 a second") != 2: ok, more = False, "the bitrate wasn't changed"
+    if ok and log.count("bitrate 3000 from 120, 60 a second") != 2: ok, more = False, "the bitrate wasn't changed"
     check(ok, name, more)
     if not ok: return
     for number in (128, 129):
@@ -100,13 +100,13 @@ try:
         lambda: fails("no VA-API", ["libva.so.2 is missing"], driver=False), lambda: fails("no driver for the card", ["no graphics card here"], say="nodriver"), lambda: fails("no AV1", ["no encoder for AV1"], say="noav1"),
         lambda: fails("a chip for small pictures", ["can't encode pictures of 1280 by 720"], say="small", w=1280, h=720), lambda: fails("a chip that refuses one", ["refused a picture"], say="refuses"),
         lambda: fails("a chip that breaks one", ["didn't make a picture"], say="broken"),
-        lambda: card("two cards"), lambda: card("two cards of Intel", say="intel"),
+        lambda: card("two cards"), lambda: card("two cards of Intel", say="intel"), lambda: card("cards that only encode them as they are", say="intel nostart"),
     ]
     with ThreadPoolExecutor(6) as pool:
         for r in [pool.submit(j) for j in jobs]:
             try: r.result()
             except Exception as e: check(False, "a test itself", repr(e)[:400])
-    for name, say, word in [("no sharing", "noshare", "can't use this shared picture"), ("no change of colours", "nochange", "can't change colours")]:
+    for name, say, word in [("no sharing", "noshare", "can't use this shared picture"), ("no change of colours", "nochange", "can't change colours"), ("a change of colours that doesn't begin", "nostart", "can't change colours")]:
         said, code, log = run("card", "pretend", "none", say=say); check(code == 1 and said.count("BAD ") == 2 and word in said and not misused(log), name, f"{code} {said[-500:]} {misused(log)[:4]}")
 finally:
     subprocess.run(["docker", "kill", NAME], stdout=subprocess.DEVNULL); subprocess.run(["rm", "-rf", D])

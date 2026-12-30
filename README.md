@@ -31,7 +31,11 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 | Decoding VP8 | Not yet. By NVIDIA's list, a P2000 can't |
 | Decoding AV1 (RTX 30 and newer), and encoding it (RTX 40 and newer) | Not yet |
 
-Encoding AV1 with AMD's and Intel's chips hasn't been tried with real ones yet, only with a made-up driver.
+| With AMD's and Intel's chips, on Fedora 45 | Radeon RX 7900 XTX (Mesa 26.2.3) | Intel Arrow Lake (iHD 26.2.4) |
+|---|---|---|
+| Encoding AV1 from the computer's memory, and a keyframe when asked for | Yes | Yes |
+| Another bitrate on the way | Yes: less than asked for | It goes down, but not far enough in the first second: 7342 kbit/s instead of 3000 |
+| Encoding pictures that are on the card | Yes, also a real screen of 3840 by 1080 with 10 bits | Not yet: Fedora's driver can't change colours. What's done instead was only tried with the made-up driver |
 
 A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
 
@@ -140,7 +144,7 @@ while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 
 On Linux, VA-API leads to both. `open_encoder` takes the first card that can encode AV1 when there's no NVIDIA chip, or the one in `card`.
 
-- AMD's cards of 2022 (the RX 7000 series) only make AV1 in steps of 64 by 16 dots. By the source of its driver, 1920 by 1080 becomes 1920 by 1082 there, and 3440 by 1440 becomes 3456 by 1440. The real size is also in the video, as what AV1 calls the render size, but many players don't look at it.
+- AMD's cards of 2022 (the RX 7000 series) only make AV1 in steps of 64 by 16 dots. 1920 by 1080 becomes 1920 by 1082 there, and 1366 by 768 becomes 1408 by 768. The real size is also in the video, as what AV1 calls the render size, but many players don't look at it.
 - With `live`, each packet comes right after its picture: `take` waits for it. Pictures are never put in another order.
 - Pictures that are on the card already, such as a screen, needn't be copied to the computer's memory. Linux shares them as DMA-BUFs:
 
@@ -153,6 +157,7 @@ while e.take()? is .Some(p) { send(p.data, p.key) }
 
 - `add_shared` is for once per picture: a screen goes round in a few. `drop_shared` forgets one. You can close the files after `add_shared`. Leave the picture as it is until its packet is there.
 - The card itself brings shared pictures into the colours of `Options`. They can have red, green and blue with 8 bits (`XR24`, `AR24`, `XB24`, `AB24`) or 10 (`XR30` and so on), or be `NV12` or `P010`. HDR isn't turned into plain colour.
+- Fedora builds Intel's driver without the part that changes colours. The encoder then gets shared pictures as they are, which only works with 8 bits of red, green and blue, and with `Hd`. Others fail at `push_shared`: use `push` for them, or Intel's full driver.
 
 ### MPEG-4
 
