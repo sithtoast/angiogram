@@ -34,6 +34,8 @@ priv struct Kind {
 @derive(Copy)
 priv struct Series {
     there: bool = false,
+    /// It's a single picture.
+    still: bool = false,
     /// Which tools can be used, and how much a decoder has to be able to do for it.
     profile: u32 = 0,
     level: u32 = 0,
@@ -119,6 +121,8 @@ priv struct Head {
     s: Series = Series {},
     /// How many squares of 4 by 4 a large one has each way.
     side: u64 = 16,
+    /// What sort it is, as it's stored: 0 for a key, 1 for one made from others, 2 for one that needs none, 3 for a switch to another size.
+    sort: u32 = 0,
     key: bool = false,
     /// It needs no others, but isn't always a key.
     alone: bool = false,
@@ -146,11 +150,15 @@ priv struct Head {
     learns: bool = false,
     /// The picture whose odds and so on it goes on from.
     after: Option<u64> = .None,
+    /// The same as it's stored: which of the seven, or 7 for none.
+    after_ref: u64 = 7,
     /// Where tiles start, how many there are across and down, and how many as powers of 2.
     col_at: [u64; 65] = [0; 65],
     row_at: [u64; 65] = [0; 65],
     tiles: [u64; 2] = [1; 2],
     split: [u64; 2] = [0; 2],
+    /// They're all equally large.
+    equal: bool = false,
     teacher: u64 = 0,
     size_bytes: u64 = 0,
     base: i32 = 0,
@@ -161,6 +169,8 @@ priv struct Head {
     sorts: bool = false,
     sorts_told: bool = false,
     sorts_guessed: bool = false,
+    /// What's different in them is told anew.
+    sorts_new: bool = false,
     sort_first: bool = false,
     sort_last: i32 = 0,
     delta_q: bool = false,
@@ -173,6 +183,7 @@ priv struct Head {
     level: [i32; 4] = [0; 4],
     sharp: i32 = 0,
     adjust: bool = false,
+    adjust_new: bool = false,
     damping: i32 = 3,
     clear_bits: u64 = 0,
     clears: [[i32; 4]; 8] = [[0; 4]; 8],

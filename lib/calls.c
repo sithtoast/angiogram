@@ -108,7 +108,8 @@ HIDDEN at angiogram_nvidia_encoder_table(void) { return (at)listed; }
     X(vaSyncSurface, int32_t, (at a, uint32_t b), (a, b)) \
     X(vaCreateImage, int32_t, (at a, at b, int32_t c, int32_t d, at e), (a, b, c, d, e)) \
     X(vaDestroyImage, int32_t, (at a, uint32_t b), (a, b)) \
-    X(vaPutImage, int32_t, (at a, uint32_t b, uint32_t c, int32_t d, int32_t e, uint32_t f_, uint32_t g, int32_t h, int32_t i, uint32_t j, uint32_t k), (a, b, c, d, e, f_, g, h, i, j, k))
+    X(vaPutImage, int32_t, (at a, uint32_t b, uint32_t c, int32_t d, int32_t e, uint32_t f_, uint32_t g, int32_t h, int32_t i, uint32_t j, uint32_t k), (a, b, c, d, e, f_, g, h, i, j, k)) \
+    X(vaGetImage, int32_t, (at a, uint32_t b, int32_t c, int32_t d, uint32_t e, uint32_t f_, uint32_t g), (a, b, c, d, e, f_, g))
 
 #define VA_ROW(name, answer, takes, gives) { #name, 0 },
 #define VA_NAME(name, answer, takes, gives) name,

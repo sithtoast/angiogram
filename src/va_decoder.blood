@@ -1,0 +1,248 @@
+/// Decoding with a chip of AMD's or Intel's on Linux, through VA-API. It's one of the makers that `decoder.blood` can hand pictures to.
+///
+/// VA-API wants to be told all that a picture says of itself, and which pictures it's made from. `av1_chip.blood` and `vp9_chip.blood`
+/// read that. Here it's handed over, and what comes of it is copied out of the chip as soon as it's to be shown.
+namespace angiogram
+
+/// What the chip has to do for one picture, whatever kind it is. All that's missing in it is where the pictures lie.
+struct VaStep {
+    /// Only show one that's there already: which of the eight that are kept. With `anew`, all eight are that one from then on.
+    again: Option<u64> = .None,
+    anew: bool = false,
+    /// What VA-API calls the parameters of a picture, and those of its pieces, of which there are `count`.
+    about: Vec<u8> = [],
+    pieces: Vec<u8> = [],
+    count: u64 = 0,
+    /// Where its data is in the packet.
+    from: u64 = 0,
+    to: u64 = 0,
+    /// Nothing from before it is needed any more.
+    first: bool = false,
+    /// In which of the eight places it's kept, a bit for each.
+    renews: u32 = 0,
+    shown: bool = false,
+    /// Noise goes over what's shown of it, or can go over others.
+    grain: bool = false,
+    grains: bool = false,
+    w: u64 = 0,
+    h: u64 = 0,
+    /// The most that others can have.
+    most: [u64; 2] = [0; 2],
+    /// How many bits its numbers have.
+    deep: u64 = 8,
+    /// It's of a kind that chips can do: with half as much colour each way, and up to 10 bits.
+    good: bool = true,
+}
+
+linear struct VaDecoder {
+    link: VaLink,
+    codec: Codec,
+    deep: bool,
+    /// Pictures stay as the chip gives them: with as many bits as they have, and perhaps a row or column too many.
+    as_is: bool,
+    /// The one of these for `codec` reads what pictures say.
+    av1: angiogram.av1.Headers,
+    vp9: angiogram.vp9.Headers,
+    // What the chip has at the moment, or `VA_NONE`.
+    config: u32,
+    work: u32,
+    /// Its pictures, how large what's in them is, and how large they are themselves.
+    pictures: Vec<u32>,
+    sizes: Vec<[u64; 2]>,
+    room: [u64; 2],
+    bits: u64,
+    grains: bool,
+    /// Which of them are in the eight places, and which are shown for those: another one if it has noise over it.
+    kept: [Option<u64>; 8],
+    seen: [Option<u64>; 8],
+    /// A picture in the computer's own memory, as VA-API describes it, once there's one.
+    image: Vec<u8>,
+    damaged: u64,
+}
+
+/// What a card that can't do it is missing.
+priv fn va_cannot(l: VaLink) -> Error needs { Va } { Error { what: "the ${l.name()} can't decode this kind of video" } }
+
+/// With the card that's asked for, or the first that can do it if that's 0.
+priv fn va_decoder(codec: Codec, deep: bool, as_is: bool, card: u64) -> VaDecoder needs { Va } fails { Error } {
+    va_find()?
+    let why: Option<Error> = .None
+    let (from, to) = if card == 0 { (FIRST_CARD, FIRST_CARD + MOST_CARDS) } else { (card, card + 1) }
+    for n in from..to {
+        let l = try { va_link(n)? } catch { Error { what, code } => { if card != 0 { fail Error { what, code } }; continue } }
+        if l.decodes(codec) is .Some(_) {
+            return VaDecoder {
+                link: l, codec, deep, as_is, av1: angiogram.av1.headers(), vp9: angiogram.vp9.headers(), config: VA_NONE, work: VA_NONE,
+                pictures: [], sizes: [], room: [0; 2], bits: 0, grains: false, kept: [.None; 8], seen: [.None; 8], image: [], damaged: 0,
+            }
+        }
+        if why is .None { why = .Some(va_cannot(l)) }
+        l.close()
+    }
+    if why is .Some(e) { fail e }
+    fail Error { what: "there's no graphics card here that works with VA-API" }
+}
+
+fn VaDecoder.wrong(d: VaDecoder, what: str, code: i32) -> Error needs { Va } { va_wrong("the ${d.link.name()} $what", code) }
+
+/// Has the chip do all that's in a packet, and adds what's to be shown. It fails if the chip can't do it, or can't go on.
+fn VaDecoder.decode(mut d: VaDecoder, data: [u8], at: i64, mut shown: Vec<Picture>) needs { Va } fails { Error } {
+    let (steps, wrong) = if d.codec == .Av1 { d.av1.steps(data) } else { d.vp9.steps(data) }
+    d.damaged += wrong
+    for s in steps {
+        if s.again is .Some(place) {
+            let .Some(n) = d.seen[place] else { fail Error { what: "a picture isn't there that's to be shown" } }
+            let whole = d.kept[place]
+            if s.anew { for i in 0..8u64 { d.kept[i] = whole; d.seen[i] = .Some(n) } }
+            if s.shown { shown.push(d.copy_out(n, at)?) }
+            continue
+        }
+        let n = d.step(s, data)?
+        if s.shown { shown.push(d.copy_out(n, at)?) }
+    }
+}
+
+/// Has the chip decode one picture, and answers where what's shown of it is.
+fn VaDecoder.step(mut d: VaDecoder, s: VaStep, data: [u8]) -> u64 needs { Va } fails { Error } {
+    if !s.good { fail va_cannot(d.link) }
+    let fits = d.work != VA_NONE && s.deep == d.bits && s.w <= d.room[0] && s.h <= d.room[1] && (d.grains || !s.grain)
+    if s.first && !(fits && d.room == va_room(s.most) && d.grains == s.grains) { d.end_work(); d.set_up(s)? }
+    else if !fits { fail Error { what: "the ${d.link.name()} can't go on with another size here" } }
+    let into = d.free(.None)?
+    let out = if s.grain { d.free(.Some(into))? } else { into }
+    d.sizes[into] = [s.w, s.h]
+    d.sizes[out] = [s.w, s.h]
+    let about = s.about.clone()
+    let list: u64 = 4
+    if d.codec == .Av1 {
+        set32(mut about, 8, d.pictures[into].to_u64())
+        set32(mut about, 12, d.pictures[out].to_u64())
+        list = 40
+    }
+    for i in 0..8u64 { set32(mut about, list + i * 4, (match d.kept[i] { .Some(n) => if s.first { VA_NONE } else { d.pictures[n] }, .None => VA_NONE }).to_u64()) }
+    let code = d.link.hand_over(d.work, d.pictures[into], [(VA_CODED, move about), (VA_PIECES, s.pieces.clone()), (VA_DATA, data[s.from..s.to].to_vec())], s.count)
+    if code != 0 { fail d.wrong("refused a picture", code) }
+    for i in 0..8u64 { if s.renews >> i.to_u32() & 1 == 1 { d.kept[i] = .Some(into); d.seen[i] = .Some(out) } }
+    out
+}
+
+/// One of the pictures that nothing needs any more, and that isn't `other`.
+fn VaDecoder.free(d: VaDecoder, other: Option<u64>) -> u64 fails { Error } {
+    for n in 0..d.pictures.len() {
+        let used = other == .Some(n)
+        for i in 0..8u64 { if d.kept[i] == .Some(n) || d.seen[i] == .Some(n) { used = true } }
+        if !used { return n }
+    }
+    fail Error { what: "the video chip has no room for another picture" }
+}
+
+/// How large pictures on the card are: whole squares of 64.
+priv fn va_room(size: [u64; 2]) -> [u64; 2] { [(size[0] + 63) / 64 * 64, (size[1] + 63) / 64 * 64] }
+
+/// Has the chip get ready for pictures like this one.
+fn VaDecoder.set_up(mut d: VaDecoder, s: VaStep) needs { Va } fails { Error } {
+    if !(std.os.target() is .Linux) { return }
+    let l = d.link
+    let kind = if d.codec == .Av1 { VA_AV1 } else if s.deep > 8 { VA_VP9_DEEP } else { VA_VP9 }
+    // 1 is 4:2:0 with 8 bits, and 256 with 10.
+    let colours: u32 = if s.deep > 8 { 256 } else { 1 }
+    if !l.can(kind, VA_DECODE) || (l.about(kind, VA_DECODE, 0) ?? 0) & colours == 0 { fail va_cannot(l) }
+    let most_w = l.about(kind, VA_DECODE, 18) ?? 0
+    let most_h = l.about(kind, VA_DECODE, 19) ?? 0
+    if most_w > 0 && s.most[0] > most_w.to_u64() || most_h > 0 && s.most[1] > most_h.to_u64() { fail Error { what: "the ${l.name()} can't decode pictures of ${s.most[0]} by ${s.most[1]}" } }
+    let made = Va.new_config(l.display, kind, VA_DECODE, listed([0, colours]), 1, mut d.config)
+    if made != 0 { fail d.wrong("didn't take the settings", made) }
+    // Eight that are kept and a new one, each twice if there can be noise over them.
+    let count: u64 = if s.grains { 18 } else { 9 }
+    let room = va_room(s.most)
+    let all: Vec<u8> = Vec.filled(count * 4, 255)
+    let got = Va.new_pictures(l.display, colours, room[0].to_u32(), room[1].to_u32(), mut all, count.to_u32(), 0, 0)
+    if got != 0 { fail d.wrong("has no room for pictures", got) }
+    for i in 0..count { d.pictures.push(get32(all, i * 4)); d.sizes.push([0; 2]) }
+    d.room = room
+    d.bits = s.deep
+    d.grains = s.grains
+    // The last 1 is for whole pictures.
+    let begun = Va.new_work(l.display, d.config, room[0].to_i32(), room[1].to_i32(), 1, all, count.to_i32(), mut d.work)
+    if begun != 0 { fail d.wrong("didn't begin to decode", begun) }
+}
+
+/// Lets go of all that `set_up` got.
+fn VaDecoder.end_work(mut d: VaDecoder) needs { Va } {
+    if !(std.os.target() is .Linux) { return }
+    let l = d.link
+    if !d.image.is_empty() { let _ = Va.end_image(l.display, get32(d.image, 0)); d.image = [] }
+    if d.work != VA_NONE { let _ = Va.end_work(l.display, d.work); d.work = VA_NONE }
+    if !d.pictures.is_empty() { let _ = Va.end_pictures(l.display, listed(d.pictures), d.pictures.len().to_i32()) }
+    d.pictures.clear()
+    d.sizes.clear()
+    if d.config != VA_NONE { let _ = Va.end_config(l.display, d.config); d.config = VA_NONE }
+    d.kept = [.None; 8]
+    d.seen = [.None; 8]
+}
+
+/// Waits until a picture is done, and copies it.
+fn VaDecoder.copy_out(mut d: VaDecoder, n: u64, at: i64) -> Picture needs { Va } fails { Error } {
+    if !(std.os.target() is .Linux) { fail Error { what: "this needs Linux" } }
+    let l = d.link
+    let size: u64 = if d.bits > 8 { 2 } else { 1 }
+    if d.image.is_empty() {
+        // 'NV12' with 12 bits for a dot, or 'P010' with 24, both with the low byte first.
+        let form: Vec<u8> = Vec.filled(48, 0)
+        set32(mut form, 0, if size == 2 { 0x30313050 } else { 0x3231564e })
+        set32(mut form, 4, 1)
+        set32(mut form, 8, 12 * size)
+        let about: Vec<u8> = Vec.filled(120, 0)
+        // As large as those on the card: Intel's driver wants to stretch anything else.
+        let made = Va.new_image(l.display, form, d.room[0].to_i32(), d.room[1].to_i32(), mut about)
+        if made != 0 { fail d.wrong("has no room for a copy of a picture", made) }
+        d.image = move about
+    }
+    let done = Va.wait(l.display, d.pictures[n])
+    if done != 0 { fail d.wrong("didn't make a picture", done) }
+    let got = Va.get_image(l.display, d.pictures[n], 0, 0, d.room[0].to_u32(), d.room[1].to_u32(), get32(d.image, 0))
+    if got != 0 { fail d.wrong("didn't give a picture", got) }
+    let from: u64 = 0
+    let opened = Va.open_note(l.display, get32(d.image, 52), mut from)
+    if opened != 0 { fail d.wrong("didn't open a picture", opened) }
+    let (w, h) = (d.sizes[n][0], d.sizes[n][1])
+    let (wide, high) = ((w + 1) / 2 * 2, (h + 1) / 2 * 2)
+    let row = wide * size
+    let raw = std.bytes.Bytes.zeroed(row * high * 3 / 2)
+    // Both parts have rows of the same length here, and the second one has half as many.
+    for part in 0..2u64 {
+        let (start, far) = (from + get32(d.image, 80 + part * 4).to_u64(), get32(d.image, 68 + part * 4).to_u64())
+        let begin = part * row * high
+        let rows = if part == 0 { high } else { high / 2 }
+        if far == row { let _ = Va.read(mut raw.slice_mut(begin, begin + rows * row), start, rows * row); continue }
+        for y in 0..rows { let _ = Va.read(mut raw.slice_mut(begin + y * row, begin + (y + 1) * row), start + y * far, row) }
+    }
+    let closed = Va.close_note(l.display, get32(d.image, 52))
+    if closed != 0 { fail d.wrong("didn't close a picture", closed) }
+    if d.as_is { return Picture { pixels: move raw, width: w, height: h, at, interlaced: false, top_first: true, dot_w: 1, dot_h: 1, deep: size == 2, bits: d.bits } }
+    if wide != w || high != h { raw = trimmed(raw, wide, high, w, h, size) }
+    Picture {
+        pixels: if (size == 2) == d.deep { move raw } else if d.deep { deeper(raw) } else { flatter(raw) },
+        width: w, height: h, at, interlaced: false, top_first: true, dot_w: 1, dot_h: 1, deep: d.deep, light: d.light(),
+    }
+}
+
+/// What the pictures' numbers mean, as far as they say it.
+fn VaDecoder.light(d: VaDecoder) -> Light { if d.codec == .Av1 { d.av1.light() } else { .Plain } }
+
+/// Forgets what it knows of pictures. The next one has to be a keyframe.
+fn VaDecoder.restart(mut d: VaDecoder) {
+    d.av1.reset()
+    d.vp9.reset()
+    d.kept = [.None; 8]
+    d.seen = [.None; 8]
+}
+
+/// How much couldn't be used since it was asked last.
+fn VaDecoder.take_damaged(mut d: VaDecoder) -> u64 { let n = d.damaged; d.damaged = 0; n }
+
+fn VaDecoder.close(move d: VaDecoder) needs { Va } {
+    d.end_work()
+    let VaDecoder { link, .. } = move d
+    link.close()
+}

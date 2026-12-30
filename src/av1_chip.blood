@@ -1,0 +1,164 @@
+/// Reads only what comes before a picture's data, and writes it down as VA-API wants it. The chip does the rest.
+///
+/// The numbers for where things lie are those of `VADecPictureParameterBufferAV1` and `VASliceParameterBufferAV1`.
+namespace angiogram.av1
+
+/// Keeps track of what pictures say, without making them.
+struct Headers { priv reads: Reading = Reading {} }
+
+fn headers() -> Headers { Headers {} }
+
+/// Forgets all pictures, to go on somewhere else.
+fn Headers.reset(mut r: Headers) { let s: Series = r.reads.s; r.reads = Reading { s } }
+
+/// Which kind of HDR it says that pictures are, if they are.
+fn Headers.light(r: Headers) -> angiogram.Light { match r.reads.s.tone[1] { 16 => .Pq, 18 => .Hlg, _ => .Plain } }
+
+/// What the chip has to do for a packet, and how much in it can't be used.
+fn Headers.steps(mut r: Headers, p: [u8]) -> (Vec<angiogram.VaStep>, u64) {
+    let out: Vec<angiogram.VaStep> = []
+    let wrong: u64 = 0
+    let at: u64 = 0
+    while part(p, at) is .Some(o) {
+        at = o.to
+        let first: u32 = r.reads.s.layers[0]
+        if o.what != 1 && o.what != 2 && first != 0 { if o.layer is .Some(l) { if first & l != l { continue } } }
+        let begins: Option<u64> = .None
+        match o.what {
+            1 => { r.reads.s = series(p[o.from..o.to]) ?? Series {}; r.reads.open = false },
+            2 => r.reads.open = false,
+            3 | 6 | 7 => {
+                if r.reads.open { continue }
+                match read_head(mut r.reads, p[o.from..o.to], o.layer) {
+                    .Again(slot) => if go_on_from(mut r.reads, slot) { push_step(r.reads, mut out, angiogram.VaStep { again: .Some(slot), anew: r.reads.slots[slot].key, shown: true }) } else { wrong += 1 },
+                    .New(bits) => {
+                        r.reads.open = true
+                        r.reads.parts.clear()
+                        if o.what == 6 { begins = .Some(o.from + (bits + 7 >> 3)) }
+                    },
+                    .Wrong => wrong += 1,
+                }
+            },
+            4 => if r.reads.open { begins = .Some(o.from) },
+            _ => (),
+        }
+        let .Some(from) = begins else { continue }
+        if gather(mut r.reads, p, from, o.to) {
+            push_step(r.reads, mut out, step_for(r.reads))
+            remember(mut r.reads, r.reads.head)
+        } else if !r.reads.open { wrong += 1 }
+    }
+    (out, wrong)
+}
+
+/// Of the layers of one picture, only the last is meant to be seen.
+priv fn push_step(g: Reading, mut out: Vec<angiogram.VaStep>, move s: angiogram.VaStep) {
+    if s.shown && g.s.layers[0] >> 8 > 1 { for o in mut out { o.shown = false } }
+    out.push(s)
+}
+
+priv fn bit(on: bool, at: u32) -> u64 { if on { 1u64 << at } else { 0 } }
+/// A number that can be below 0, in as many bits as there's room for.
+@overflow(wrap)
+priv fn bits_of(v: i32) -> u64 { v.to_u32().to_u64() }
+
+/// What the chip is told about the picture in `g.head`, whose tiles have all been found.
+priv fn step_for(g: Reading) -> angiogram.VaStep {
+    let h: Head = g.head
+    let s: Series = h.s
+    let k: Kind = h.kind
+    let n: Grain = h.grain
+    let d: Vec<u8> = Vec.filled(1160, 0)
+    d[0] = s.profile.to_u8()
+    d[1] = (std.num.max(s.order_bits, 1) - 1).to_u8()
+    d[2] = ((k.deep - 8) / 2).to_u8()
+    d[3] = s.tone[2].to_u8()
+    angiogram.set32(mut d, 4, bit(s.still, 0) | bit(s.large, 1) | bit(s.spreads, 2) | bit(s.edges, 3) | bit(s.mixes, 4) | bit(s.masks, 5) | bit(s.twofold, 6)
+        | bit(s.order_bits > 0, 7) | bit(s.distances, 8) | bit(s.clears, 9) | bit(k.gray, 10) | bit(s.full, 11) | bit(k.half[0] == 1, 12) | bit(k.half[1] == 1, 13)
+        | (s.place & 1).to_u64() << 14 | bit(s.grain, 15))
+    angiogram.set16(mut d, 32, k.w - 1)
+    angiogram.set16(mut d, 34, k.h - 1)
+    for i in 0..7u64 { d[72 + i] = h.refs[i + 1].to_u8() }
+    d[79] = h.after_ref.to_u8()
+    d[80] = h.order.to_u8()
+
+    angiogram.set32(mut d, 84, bit(h.sorts, 0) | bit(h.sorts_told, 1) | bit(h.sorts_guessed, 2) | bit(h.sorts_new, 3))
+    for i in 0..8u64 {
+        let told: u64 = 0
+        for j in 0..8u64 {
+            told |= bit(h.kept.told[i][j], j.to_u32())
+            angiogram.set16(mut d, 88 + i * 16 + j * 2, bits_of(h.kept.value[i][j]) & 65535)
+        }
+        d[216 + i] = told.to_u8()
+    }
+
+    if n.on {
+        angiogram.set32(mut d, 240, 1 | bit(n.follows, 1) | (n.shift - 8).to_u64() << 2 | n.lag.to_u64() << 4 | (n.weights_shift - 6).to_u64() << 6 | n.noise_shift.to_u64() << 8 | bit(n.overlaps, 10) | bit(n.narrow, 11))
+        angiogram.set16(mut d, 244, n.seed.to_u64())
+        for q in 0..3u64 {
+            let (points, room): (u64, u64) = [(246u64, 14u64), (275, 10), (296, 10)][q]
+            d[points] = n.many[q].to_u8()
+            for i in 0..n.many[q] { d[points + 1 + i] = n.points[q][i][0].to_u8(); d[points + 1 + room + i] = n.points[q][i][1].to_u8() }
+            let to: u64 = [317u64, 341, 366][q]
+            for i in 0..(if q == 0 { 24u64 } else { 25 }) { d[to + i] = (bits_of(n.weights[q][i]) & 255).to_u8() }
+        }
+        for q in 0..2u64 {
+            if n.many[q + 1] == 0 { continue }
+            d[391 + q * 5] = (n.by[q] + 128).to_u8()
+            d[392 + q * 5] = (n.by_light[q] + 128).to_u8()
+            angiogram.set16(mut d, 394 + q * 4, (n.plus[q] + 256).to_u64())
+        }
+    }
+
+    d[416] = h.tiles[0].to_u8()
+    d[417] = h.tiles[1].to_u8()
+    // There's only room for 63 of them, as the last one can be worked out.
+    for i in 0..std.num.min(h.tiles[0], 63) { angiogram.set16(mut d, 418 + i * 2, (h.col_at[i + 1] - h.col_at[i] + h.side - 1) / h.side - 1) }
+    for i in 0..std.num.min(h.tiles[1], 63) { angiogram.set16(mut d, 544 + i * 2, (h.row_at[i + 1] - h.row_at[i] + h.side - 1) / h.side - 1) }
+    angiogram.set16(mut d, 672, h.teacher)
+    angiogram.set32(mut d, 676, h.sort.to_u64() | bit(h.shown, 2) | bit(h.showable, 3) | bit(h.sturdy, 4) | bit(h.fixed, 5) | bit(h.screen, 6) | bit(h.whole, 7) | bit(h.copies, 8)
+        | bit(h.wider != 8, 9) | bit(h.fine, 10) | bit(h.blends, 11) | bit(h.field, 12) | bit(!h.learns, 13) | bit(h.equal, 14) | bit(h.bends, 15))
+    d[680] = h.wider.to_u8()
+    d[681] = h.filter
+    for i in 0..4u64 { d[682 + i] = h.level[i].to_u8() }
+    d[686] = (h.sharp.to_u64() | bit(h.adjust, 3) | bit(h.adjust_new, 4)).to_u8()
+    for i in 0..8u64 { d[687 + i] = (bits_of(h.kept.by_ref[i]) & 255).to_u8() }
+    for i in 0..2u64 { d[695 + i] = (bits_of(h.kept.by_way[i]) & 255).to_u8() }
+
+    d[697] = h.base.to_u8()
+    let finer: [i32; 5] = [h.finer[0][0], h.finer[1][0], h.finer[1][1], h.finer[2][0], h.finer[2][1]]
+    for i in 0..5u64 { d[698 + i] = (bits_of(finer[i]) & 255).to_u8() }
+    if h.weights is .Some(w) { angiogram.set16(mut d, 704, 1 | w[0] << 1 | w[1] << 5 | w[2] << 9) }
+    angiogram.set32(mut d, 708, bit(h.delta_q, 0) | h.delta_q_up.to_u64() << 1 | bit(h.delta_level, 3) | h.delta_level_up.to_u64() << 4 | bit(h.delta_levels, 6)
+        | (if h.all_exact { 0u64 } else if h.picks { 2 } else { 1 }) << 7 | bit(h.pairs, 9) | bit(h.fewer, 10) | bit(h.skips_all, 11))
+
+    d[712] = (h.damping - 3).to_u8()
+    d[713] = h.clear_bits.to_u8()
+    for i in 0..8u64 { for j in 0..2u64 { d[714 + j * 8 + i] = (h.clears[i][2 * j] << 2 | std.num.min(h.clears[i][2 * j + 1], 3)).to_u8() } }
+    if h.restores != [0; 3] {
+        angiogram.set16(mut d, 730, h.restores[0].to_u64() | h.restores[1].to_u64() << 2 | h.restores[2].to_u64() << 4 | doublings(64, h.restore_size[0]) << 6 | doublings(h.restore_size[1], h.restore_size[0]) << 8)
+    }
+    for i in 0..7u64 {
+        let to: u64 = 732 + i * 56
+        angiogram.set32(mut d, to, h.global[i + 1].to_u64())
+        for j in 0..6u64 { angiogram.set32(mut d, to + 4 + j * 4, bits_of(h.kept.global[i + 1][j])) }
+        // Bent too much to be done in two steps.
+        if slants(h.kept.global[i + 1]).is_none() { d[to + 36] = 1 }
+    }
+
+    let all: u64 = g.parts.len()
+    let from: u64 = g.parts[0][0]
+    let pieces: Vec<u8> = Vec.filled(all * 40, 0)
+    for i in 0..all {
+        angiogram.set32(mut pieces, i * 40, g.parts[i][1] - g.parts[i][0])
+        angiogram.set32(mut pieces, i * 40 + 4, g.parts[i][0] - from)
+        angiogram.set16(mut pieces, i * 40 + 12, i / h.tiles[0])
+        angiogram.set16(mut pieces, i * 40 + 14, i % h.tiles[0])
+        angiogram.set16(mut pieces, i * 40 + 18, all - 1)
+    }
+    angiogram.VaStep {
+        about: move d, pieces: move pieces, count: all, from, to: g.parts[all - 1][1], first: h.key && h.shown, renews: h.renews, shown: h.shown, grain: n.on, grains: s.grain,
+        w: k.w, h: k.h, most: [std.num.max(s.size[0], k.w), std.num.max(s.size[1], k.h)], deep: k.deep.to_u64(),
+        good: k.half == [1, 1] && !k.gray && k.deep < 12 && all <= 256,
+    }
+}

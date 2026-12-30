@@ -41,6 +41,9 @@ priv struct Kept {
 @derive(Copy)
 priv struct Head {
     kind: Kind = Kind {},
+    profile: u32 = 0,
+    /// Which odds begin anew, as it's stored.
+    fresh: u32 = 0,
     /// The size in squares of 8 by 8, and in large ones.
     cols: u64 = 0,
     rows: u64 = 0,

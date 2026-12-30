@@ -1,4 +1,4 @@
-/// VA-API, for `va_encoder.blood`: its calls, how to find them, and the graphics cards. On Linux it leads to the video chips of
+/// VA-API, for `va_encoder.blood` and `va_decoder.blood`: its calls, how to find them, and the graphics cards. On Linux it leads to the video chips of
 /// AMD (through Mesa) and Intel (through its media driver).
 ///
 /// Nothing is linked with it. Its libraries are loaded while the program runs, so a program starts just as well on a computer
@@ -99,18 +99,27 @@ pub shareable extern service Va {
     priv fn end_image(display: u64, image: u32) -> i32 = "angiogram_vaDestroyImage"
     @target(os: "linux")
     priv fn put_image(display: u64, picture: u32, image: u32, x: i32, y: i32, w: u32, h: u32, to_x: i32, to_y: i32, to_w: u32, to_h: u32) -> i32 = "angiogram_vaPutImage"
+    @target(os: "linux")
+    priv fn get_image(display: u64, picture: u32, x: i32, y: i32, w: u32, h: u32, image: u32) -> i32 = "angiogram_vaGetImage"
 }
 
 /// "None", where a picture or anything else has a number.
 priv const VA_NONE: u32 = 4294967295
 
 // Numbers in what's handed over, which has as many bytes as it will need.
-priv fn set8(mut d: Vec<u8>, at: u64, v: u64) { d[at] = (v & 255).to_u8() }
-priv fn set16(mut d: Vec<u8>, at: u64, v: u64) { set8(mut d, at, v); set8(mut d, at + 1, v >> 8) }
-priv fn set32(mut d: Vec<u8>, at: u64, v: u64) { set16(mut d, at, v & 65535); set16(mut d, at + 2, v >> 16) }
-priv fn set64(mut d: Vec<u8>, at: u64, v: u64) { set32(mut d, at, v & 4294967295); set32(mut d, at + 4, v >> 32) }
+fn set8(mut d: Vec<u8>, at: u64, v: u64) { d[at] = (v & 255).to_u8() }
+fn set16(mut d: Vec<u8>, at: u64, v: u64) { set8(mut d, at, v); set8(mut d, at + 1, v >> 8) }
+fn set32(mut d: Vec<u8>, at: u64, v: u64) { set16(mut d, at, v & 65535); set16(mut d, at + 2, v >> 16) }
+fn set64(mut d: Vec<u8>, at: u64, v: u64) { set32(mut d, at, v & 4294967295); set32(mut d, at + 4, v >> 32) }
 priv fn get32(d: [u8], at: u64) -> u32 { d[at].to_u32() | d[at + 1].to_u32() << 8 | d[at + 2].to_u32() << 16 | d[at + 3].to_u32() << 24 }
 priv fn get64(d: [u8], at: u64) -> u64 { get32(d, at).to_u64() | get32(d, at + 4).to_u64() << 32 }
+
+/// Numbers one after another, as VA-API wants lists.
+priv fn listed(all: [u32]) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(all.len() * 4, 0)
+    for i in 0..all.len() { set32(mut d, i * 4, all[i].to_u64()) }
+    d
+}
 
 /// `n` bytes from an address.
 priv fn va_bytes(at: u64, n: u64) -> Vec<u8> needs { Va } {
@@ -222,6 +231,11 @@ priv fn va_wrong(what: str, code: i32) -> Error needs { Va } {
 // Kinds of video, and what can be done with them, as VA-API numbers them.
 priv const VA_ANY: i32 = -1
 priv const VA_AV1: i32 = 32
+/// VP9 with 8 bits, and with 10.
+priv const VA_VP9: i32 = 19
+priv const VA_VP9_DEEP: i32 = 21
+/// To decode it.
+priv const VA_DECODE: i32 = 1
 /// To encode it, with more of the chip or less.
 priv const VA_ENCODE: i32 = 6
 priv const VA_ENCODE_LESS: i32 = 8
@@ -246,6 +260,44 @@ fn VaLink.encodes(l: VaLink, codec: Codec) -> Option<(i32, i32)> needs { Va } {
     for way in [VA_ENCODE, VA_ENCODE_LESS] { if l.can(VA_AV1, way) { return .Some((VA_AV1, way)) } }
     .None
 }
+
+/// The kind of video that the card has to know to decode this, or `None` if it can't. So far that's only for VP9 and AV1.
+fn VaLink.decodes(l: VaLink, codec: Codec) -> Option<i32> needs { Va } {
+    let kind = match codec { .Av1 => VA_AV1, .Vp9 => VA_VP9, _ => return .None }
+    if l.can(kind, VA_DECODE) { .Some(kind) } else { .None }
+}
+
+/// Has the chip do something with a picture. Each of the `notes` is what it's told, and which kind of note that is; the one for the pieces of a
+/// coded picture has `pieces` of them. Answers 0 if it went well.
+fn VaLink.hand_over(l: VaLink, work: u32, picture: u32, notes: Vec<(i32, Vec<u8>)>, pieces: u64 = 1) -> i32 needs { Va } {
+    if !(std.os.target() is .Linux) { return 1 }
+    let all: Vec<u32> = []
+    let code: i32 = 0
+    for n in notes {
+        let (kind, d) = n
+        let one: u32 = VA_NONE
+        let count = if kind == VA_PIECES { pieces } else { 1 }
+        code = Va.new_note(l.display, work, kind, (d.len() / count).to_u32(), count.to_u32(), d, mut one)
+        if code != 0 { break }
+        all.push(one)
+    }
+    if code == 0 {
+        code = Va.begin_picture(l.display, work, picture)
+        if code == 0 {
+            code = Va.hand_over(l.display, work, listed(all), all.len().to_i32())
+            // It has to end, even if it went wrong.
+            let ended = Va.end_picture(l.display, work)
+            if code == 0 { code = ended }
+        }
+    }
+    for n in all { let _ = Va.end_note(l.display, n) }
+    code
+}
+
+/// The kinds of notes for decoding: about the picture, about its pieces, and the pieces themselves.
+priv const VA_CODED: i32 = 0
+priv const VA_PIECES: i32 = 4
+priv const VA_DATA: i32 = 5
 
 /// What the card says about one thing, or `None` if it doesn't know it.
 fn VaLink.about(l: VaLink, kind: i32, way: i32, what: u32) -> Option<u32> needs { Va } {

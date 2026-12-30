@@ -41,11 +41,12 @@ struct Tones { curve: u32 = 2, matrix: u32 = 2, full: bool = false }
 priv const ZERO: i64 = 1 << 62
 
 /// Decodes VP8, VP9 or AV1. `curve` and `matrix` are what the file says of its brightness and colours, in the numbers of H.273: 2 means that
-/// it doesn't say. With `chip: false`, no chip is looked for. With `raw`, pictures can be taken with `take_raw`. It fails for all other kinds, which are for `open_decoder`.
-pub fn open_either(codec: Codec, curve: u32 = 2, matrix: u32 = 2, chip: bool = true, raw: bool = false) -> EitherDecoder needs { Chip } fails { Error } {
+/// it doesn't say. With `chip: false`, no chip is looked for. With `raw`, pictures can be taken with `take_raw`. `card` is as in
+/// `open_decoder`. It fails for all other kinds, which are for `open_decoder`.
+pub fn open_either(codec: Codec, curve: u32 = 2, matrix: u32 = 2, chip: bool = true, raw: bool = false, card: u64 = 0) -> EitherDecoder needs { Chip } fails { Error } {
     if !is_free(codec) { fail Error { what: "`open_either` is for VP8, VP9 and AV1. `open_decoder` does the others" } }
     let found = Vec.new_linear<Decoder>()
-    if chip { try { found.push_linear(begin_decoder(codec, true, false, true, raw)?) } catch { Error { .. } => () } }
+    if chip { try { found.push_linear(begin_decoder(codec, true, false, true, raw, card)?) } catch { Error { .. } => () } }
     EitherDecoder {
         codec, chip: move found, kept: Kept {}, raw, vp8: angiogram.vp8.decoder(), vp9: angiogram.vp9.decoder(curve), av1: angiogram.av1.decoder(curve, matrix),
         waiting: true, ready: [], last: .None, worked: false, curve, matrix, said: Tones { curve, matrix }, shades: angiogram.h265.shades(), room: angiogram.h264.Picture {},

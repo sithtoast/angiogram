@@ -1,6 +1,7 @@
 /// Tries the graphics cards of a Linux PC with angiogram, and says what came out:
 ///
 ///   sudo ./card            everything, and the screen for 5 seconds
+///   ./card here            only the decoders here, with the films that films.py put behind this program
 ///   ./card pretend OUT     with the made-up driver: a file stands in for the card's memory, and what's encoded goes to files called OUT
 ///
 /// It changes nothing. With a screen, it writes `screen-CARD.bmp` where it was started: the last picture, after it was encoded and decoded
@@ -31,6 +32,17 @@ fn drawn(w: u64, h: u64, n: u64) -> Vec<u8> {
             if x >= x0 && x < x0 + w / 8 && y > h / 4 && y < h / 2 { v = 235 }
             d[y * w + x] = v.to_u8()
         }
+    }
+    d
+}
+
+/// The same with so much noise, which is another each time, that there's always far more to encode than there's room for.
+fn noisy(w: u64, h: u64, n: u64) -> Vec<u8> {
+    let d: Vec<u8> = drawn(w, h, n)
+    let noise: u64 = n * 7919 + 1
+    for i in 0..w * h {
+        noise = (noise * 1103515245 + 12345) % 2147483648
+        d[i] = (d[i].to_u64() * 3 / 4 + noise / 65536 % 64).to_u8()
     }
     d
 }
@@ -95,7 +107,7 @@ fn from_memory(card: u64, w: u64, h: u64, count: u64, bitrate: u64, then: u64) -
     defer e.close()
     let t = Tried { packets: [], handed: [], whole: [] }
     for n in 0..count {
-        let p = drawn(w, h, n)
+        let p = if then != 0 { noisy(w, h, n) } else { drawn(w, h, n) }
         p.resize_u8(e.picture_size(), 128)
         if then != 0 && n == count / 2 { e.set_bitrate(then)? }
         let begun = now()
@@ -253,7 +265,7 @@ fn try_card(card: u64, pretend: bool, to: str, mut bad: u64) needs { angiogram.C
         let halves: Vec<u64> = []
         for h in 0..t.packets.len() / 30 { let n: u64 = 0; for i in h * 30..h * 30 + 30 { n += t.packets[i].data.len() }; halves.push(n * 8 * 2 / 1000) }
         let last = if halves.len() < 8 { 0 } else { (halves[6] + halves[7]) / 2 }
-        say("${verdict(pretend || last > 0 && last <= 4500, mut bad)} another bitrate on the way, 30000 and then 3000 kbit/s: each half second had $halves")
+        say("${verdict(pretend || last >= 1500 && last <= 4500, mut bad)} another bitrate on the way, 30000 and then 3000 kbit/s: each half second had $halves")
     } catch { angiogram.Error { what, .. } => { say("BAD  another bitrate: $what"); bad += 1 } }
     let file: i32 = if pretend { 0 } else { screens_of(card) ?? -1 }
     if file < 0 { say("     its pictures can't be reached, so nothing is shared"); return }
@@ -274,17 +286,110 @@ fn try_card(card: u64, pretend: bool, to: str, mut bad: u64) needs { angiogram.C
     }
 }
 
+/// The films behind the end of this program: what each is called, and its IVF file.
+fn films() -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } {
+    let out: Vec<(str, Vec<u8>)> = []
+    let all = try { std.sys.Fs.read("/proc/self/exe")? } catch { std.sys.IoError { .. } => return out }
+    let n = all.len()
+    if n < 16 || (std.bytes.to_str(all[n - 8..n]) ?? "") != "THEFILMS" { return out }
+    let at = n - 16 - number(all, n - 16, 8)
+    while at < n - 16 {
+        let (name, size) = (number(all, at, 4), number(all, at + 4, 4))
+        at += 8
+        out.push(((std.bytes.to_str(all[at..at + name]) ?? "?").clone(), all[at + name..at + name + size].to_vec()))
+        at += name + size
+    }
+    out
+}
+fn number(d: [u8], at: u64, n: u64) -> u64 { let v: u64 = 0; for i in 0..n { v |= d[at + i].to_u64() << (i * 8) }; v }
+
+/// The packets in an IVF file.
+fn packets(d: Vec<u8>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 32
+    while at + 12 <= d.len() { let n = get32(d, at); out.push(d[at + 12..at + 12 + n].to_vec()); at += 12 + n }
+    out
+}
+
+/// A decoded film: its pictures, how long each packet took, and whether a chip did it.
+struct Played { pictures: Vec<angiogram.Picture>, each: Vec<u64>, chip: bool }
+
+fn play(codec: angiogram.Codec, film: Vec<Vec<u8>>, chip: bool, card: u64) -> Played needs { angiogram.Chip, std.sys.Clock, std.tasks.Tasks } fails { angiogram.Error } {
+    let d = angiogram.open_either(codec, 2, 2, chip, false, card)?
+    defer d.close()
+    let p = Played { pictures: [], each: [], chip: false }
+    for i in 0..film.len() {
+        let begun = now()
+        d.push(film[i], i.to_i64() * 3000)
+        while d.take() is .Some(one) { p.pictures.push(one) }
+        p.each.push(now() - begun)
+    }
+    d.finish()
+    while d.take() is .Some(one) { p.pictures.push(one) }
+    p.chip = d.uses_chip()
+    p
+}
+
+/// Why the chip couldn't do it.
+fn why_not(codec: angiogram.Codec, film: Vec<Vec<u8>>, card: u64) -> str needs { angiogram.Chip } {
+    try {
+        let d = angiogram.open_decoder(codec, true, false, card)?
+        defer d.close()
+        for i in 0..film.len() { d.push(film[i], i.to_i64() * 3000, i.to_i64() * 3000)?; while d.take()? is .Some(_) { } }
+        "it's not clear why, as it works without the decoder here"
+    } catch { angiogram.Error { what, code } => "$what ($code)" }
+}
+
+/// Decodes each film with the card and here, and compares the two. With 0 for `card`, it's only here, twice.
+fn try_films(card: u64, decodes: Vec<angiogram.Codec>, all: Vec<(str, Vec<u8>)>, mut bad: u64) needs { angiogram.Chip, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    for one in all {
+        let (name, file) = one
+        let codec: angiogram.Codec = if name.starts_with("AV1") { .Av1 } else { .Vp9 }
+        if !decodes.contains(codec) { continue }
+        let film = packets(file)
+        try {
+            let here = play(codec, film, false, 0)?
+            let there = play(codec, film, card != 0, card)?
+            if card != 0 && !there.chip { say("BAD  $name: ${why_not(codec, film, card)}"); bad += 1; continue }
+            let wrong: Vec<u64> = []
+            let far: u64 = 0
+            let many = std.num.min(here.pictures.len(), there.pictures.len())
+            for i in 0..many {
+                let most = if here.pictures[i].at == there.pictures[i].at { apart(here.pictures[i], there.pictures[i]) } else { 255 }
+                if most > 0 { wrong.push(i); far = std.num.max(far, most) }
+            }
+            let good = wrong.is_empty() && many > 0 && many == here.pictures.len() && many == there.pictures.len()
+            let how = if good { "all ${many} pictures are the same as here" } else { "${wrong.len()} of ${there.pictures.len()} pictures aren't the same as the ${here.pictures.len()} here, by up to $far of 255. The first are ${first(wrong)}" }
+            say("${verdict(good, mut bad)} $name: $how; ${times(there.each)}, and here ${times(here.each)}")
+        } catch { angiogram.Error { what, .. } => { say("BAD  $name: $what"); bad += 1 } }
+    }
+}
+/// By how much the dots of two pictures are apart, at the most.
+fn apart(a: angiogram.Picture, b: angiogram.Picture) -> u64 {
+    let n = a.pixels.len()
+    if b.pixels.len() != n || a.width != b.width { return 255 }
+    let x = a.pixels.view_range(0, n)
+    let y = b.pixels.view_range(0, n)
+    let most: u8 = 0
+    for i in 0..n { most = std.num.max(most, if x[i] > y[i] { x[i] - y[i] } else { y[i] - x[i] }) }
+    most.to_u64()
+}
+fn first(all: Vec<u64>) -> Vec<u64> { let out: Vec<u64> = []; for i in 0..std.num.min(all.len(), 6) { out.push(all[i]) }; out }
+
 fn keep(t: Tried, path: str) needs { std.sys.Fs, std.sys.Stdio } { try { std.sys.Fs.write(path, t.film())? } catch { std.sys.IoError { .. } => say("BAD  can't write $path") } }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     let pretend = args.len() > 0 && args[0] == "pretend"
     let bad: u64 = 0
+    let films = if pretend { [] } else { films() }
     provide { angiogram.Chip, C, std.tasks.PoolTasks } {
+        if args.len() > 0 && args[0] == "here" { try_films(0, [.Av1, .Vp9], films, mut bad); return if bad == 0 { 0 } else { 1 } }
         let all = try { angiogram.find_chips()? } catch { angiogram.Error { what, .. } => { say("BAD  $what"); return 1 } }
         for c in all {
             say("\n${c.name}, number ${c.card}${if c.trouble == "" { "" } else { ": ${c.trouble}" }}")
             if c.driver != "" { say("     ${c.driver}") }
+            if !films.is_empty() { try_films(c.card, c.decodes, films, mut bad) }
             if c.encodes.contains(.Av1) { try_card(c.card, pretend, if args.len() > 1 { args[1] } else { "" }, mut bad) }
         }
     }

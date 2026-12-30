@@ -64,13 +64,6 @@ priv const VA_HEADER: i32 = 26
 priv const VA_WISH: i32 = 27
 priv const VA_CHANGES: i32 = 41
 
-/// Numbers one after another, as VA-API wants lists.
-priv fn listed(all: [u32]) -> Vec<u8> {
-    let d: Vec<u8> = Vec.filled(all.len() * 4, 0)
-    for i in 0..all.len() { set32(mut d, i * 4, all[i].to_u64()) }
-    d
-}
-
 /// The card that's asked for, or the first that can do it.
 priv fn va_encoder(options: Options) -> VaEncoder needs { Va } fails { Error } {
     if options.card != 0 { return va_encoder_on(options, options.card)? }
@@ -374,27 +367,7 @@ fn VaEncoder.turn_into(mut e: VaEncoder, s: SharedPicture, place: u64) needs { V
 
 /// Has the card work on a picture, with these notes about it.
 fn VaEncoder.hand_over(e: VaEncoder, work: u32, picture: u32, notes: Vec<(i32, Vec<u8>)>, what: str) needs { Va } fails { Error } {
-    if !(std.os.target() is .Linux) { return }
-    let l = e.link
-    let all: Vec<u32> = []
-    let code: i32 = 0
-    for n in notes {
-        let (kind, d) = n
-        let one: u32 = VA_NONE
-        code = Va.new_note(l.display, work, kind, d.len().to_u32(), 1, d, mut one)
-        if code != 0 { break }
-        all.push(one)
-    }
-    if code == 0 {
-        code = Va.begin_picture(l.display, work, picture)
-        if code == 0 {
-            code = Va.hand_over(l.display, work, listed(all), all.len().to_i32())
-            // It has to end, even if it went wrong.
-            let ended = Va.end_picture(l.display, work)
-            if code == 0 { code = ended }
-        }
-    }
-    for n in all { let _ = Va.end_note(l.display, n) }
+    let code = e.link.hand_over(work, picture, notes)
     if code != 0 { fail e.wrong(what, code) }
 }
 

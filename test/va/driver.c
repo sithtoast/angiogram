@@ -5,14 +5,18 @@
    here once more, apart from those in the package. With -DREAL and a folder with libva's headers, the compiler checks them.
 
    It keeps the headers that it's given, changes in them what the real drivers change, and puts made-up data behind them for a picture.
-   Decoders show something odd for that, but all have to show the same. Whatever a real driver might not forgive goes to the file in
+   Decoders show something odd for that, but all have to show the same.
+
+   Decoding isn't really done. What's said of each picture goes to the file, for check.py to compare with what FFmpeg reads in the same
+   film, and the picture gets a pattern that says which one it is. Whatever a real driver might not forgive goes to the file in
    VAFAKE_LOG as "MISUSE", and so does what's left over at the end.
 
    VAFAKE says what's different, as words: "nodriver", "noav1", "nochange" (it can't change colours), "small" (nothing over 1000 dots),
    "intel" (it only changes some places in the headers, as Intel's driver does; else it makes them anew for squares of 64 by 16, as
    AMD's cards of 2022 do), "less" (it encodes with less of the chip), "cbr" (only with the same bitrate), "timed" (it begins each
    picture with its mark), "parts" (the data comes in parts), "refuses" (the 25th picture isn't taken), "broken" (the 25th picture can't
-   be used), "nostart" (it says that it changes colours, but doesn't begin to, as Intel's driver in Fedora), "noshare" (it doesn't take shared pictures), "slow" (5 ms for each). */
+   be used), "nodecode", "no10" (it decodes nothing with 10 bits), "stops" (the 7th picture to decode isn't taken), "spoils" (the 7th can't be
+   shown), "nostart" (it says that it changes colours, but doesn't begin to, as Intel's driver in Fedora), "noshare" (it doesn't take shared pictures), "slow" (5 ms for each). */
 #define _GNU_SOURCE
 #include <stdarg.h>
 #include <stddef.h>
@@ -31,12 +35,16 @@ OUT void *vaGetDisplayDRM(int file) { return vafake_display(file); }
 #include <va/va.h>
 #include <va/va_drmcommon.h>
 #include <va/va_enc_av1.h>
+#include <va/va_dec_av1.h>
+#include <va/va_dec_vp9.h>
 #include <va/va_vpp.h>
 #define AT(s, f, n) _Static_assert(offsetof(s, f) == (n), #s "." #f)
 #define SIZE(s, n) _Static_assert(sizeof(s) == (n), #s)
 SIZE(VASurfaceAttrib, 24); SIZE(VADRMPRIMESurfaceDescriptor, 312); SIZE(VAImage, 120); SIZE(VAProcPipelineParameterBuffer, 224); SIZE(VACodedBufferSegment, 48);
 SIZE(VAEncPackedHeaderParameterBuffer, 28); SIZE(VAEncSequenceParameterBufferAV1, 88); SIZE(VAEncPictureParameterBufferAV1, 1032); SIZE(VAEncTileGroupBufferAV1, 20);
 SIZE(VAEncMiscParameterRateControl, 60); SIZE(VAEncMiscParameterFrameRate, 24); SIZE(VAEncMiscParameterHRD, 24);
+SIZE(VADecPictureParameterBufferAV1, 1160); SIZE(VASliceParameterBufferAV1, 40); SIZE(VADecPictureParameterBufferVP9, 92); SIZE(VASliceParameterBufferVP9, 316); SIZE(VASegmentParameterVP9, 36);
+AT(VADecPictureParameterBufferAV1, ref_frame_map, 40); AT(VADecPictureParameterBufferVP9, reference_frames, 4); AT(VASliceParameterBufferAV1, tile_row, 12); AT(VASliceParameterBufferAV1, tg_end, 18);
 AT(VADRMPRIMESurfaceDescriptor, objects, 16); AT(VADRMPRIMESurfaceDescriptor, layers, 84); AT(VAImage, buf, 52); AT(VAImage, pitches, 68); AT(VAImage, offsets, 80);
 AT(VAProcPipelineParameterBuffer, surface_region, 8); AT(VAProcPipelineParameterBuffer, output_region, 24); AT(VAProcPipelineParameterBuffer, output_color_standard, 36);
 AT(VAProcPipelineParameterBuffer, input_color_properties, 132); AT(VAProcPipelineParameterBuffer, output_color_properties, 140); AT(VACodedBufferSegment, buf, 16); AT(VACodedBufferSegment, next, 24);
@@ -70,7 +78,7 @@ static uint32_t crc(uint32_t c, const uint8_t *d, size_t n) {
 
 /* Everything has a number, and each kind its own, so that none is taken for another. */
 enum { CONFIG = 1, WORK, PICTURE, BUFFER, IMAGE };
-typedef struct { int kind, format, w, h, busy, way, owner, open, type; uint8_t *d; size_t n; int file; uint32_t pitch, offset, letters, size; } Thing;
+typedef struct { int kind, format, w, h, busy, way, owner, open, type, made, many; uint8_t *d; size_t n; int file; uint32_t pitch, offset, letters, size; } Thing;
 typedef struct { int file, begun, ended; } Display;
 static Display display; static Thing things[4096]; static int count;
 static uint32_t add(int kind) { if (count >= 4096) { for (int i = 0; i < 4096; i++) if (!things[i].kind) { memset(&things[i], 0, sizeof *things); things[i].kind = kind; return kind << 16 | i; } MISUSE("far too much is left open"); abort(); } things[count].kind = kind; return kind << 16 | count++; }
@@ -94,13 +102,13 @@ OUT const char *vaQueryVendorString(void *dpy) { if (check(dpy, __func__)) retur
 
 /* What it can do: AV1, and changing pictures. The numbers are those of an RX 7900 XTX with Mesa 26.2.3, and of an Arrow Lake chip with
    Intel's driver 26.2.4. */
-static int able(int kind, int way) { return kind == 32 && !is("noav1") ? way == 1 || way == (is("less") ? 8 : 6) : kind == -1 && !is("nochange") ? way == 10 : 0; }
+static int able(int kind, int way) { if (way == 1) return !is("nodecode") && (kind == 32 || kind == 19 || (kind == 21 && !is("no10"))); return kind == 32 && !is("noav1") ? way == (is("less") ? 8 : 6) : kind == -1 && !is("nochange") ? way == 10 : 0; }
 OUT int vaMaxNumEntrypoints(void *dpy) { if (check(dpy, __func__)) return 0; return 10; }
 OUT int vaQueryConfigEntrypoints(void *dpy, int kind, int *list, int *n) { CHECK; *n = 0; for (int i = 1; i < 11; i++) if (able(kind, i)) list[(*n)++] = i; return *n ? 0 : 12; }
 OUT int vaGetConfigAttributes(void *dpy, int kind, int way, uint32_t *list, int n) {
     CHECK; if (!able(kind, way)) return 12;
     for (int i = 0; i < n; i++) switch (list[i * 2]) {
-        case 0: list[i * 2 + 1] = is("intel") ? 0x220101 : 0x101; break;
+        case 0: if (way == 1) list[i * 2 + 1] = kind == 19 ? 1 : kind == 21 ? 0x100 : is("no10") ? 1 : 0x101; else list[i * 2 + 1] = is("intel") ? 0x220101 : 0x101; break;
         case 5: list[i * 2 + 1] = is("cbr") ? 2 | 16 : is("intel") ? 0x56 : 0x416; break;
         case 10: list[i * 2 + 1] = 0x1b; break;
         case 18: case 19: list[i * 2 + 1] = is("small") ? 1000 : list[i * 2] == 19 && !is("intel") ? 4352 : 8192; break;
@@ -112,6 +120,10 @@ OUT int vaGetConfigAttributes(void *dpy, int kind, int way, uint32_t *list, int 
 }
 OUT int vaCreateConfig(void *dpy, int kind, int way, uint32_t *list, int n, uint32_t *out) {
     CHECK; if (!able(kind, way)) return 12; int rate = 0, heads = 0, format = 0;
+    if (way == 1) {
+        if (n != 1 || list[0] || !(list[1] == 1 ? kind != 21 : list[1] == 0x100 && kind != 19)) { MISUSE("settings to decode"); return 1; }
+        *out = add(CONFIG); Thing *t = &things[*out & 65535]; t->way = way; t->type = kind; t->format = list[1]; NOTE("decoder: %d with %d bits", kind, list[1] == 1 ? 8 : 10); return 0;
+    }
     for (int i = 0; i < n; i++) switch (list[i * 2]) { case 0: format = list[i * 2 + 1]; break; case 5: rate = list[i * 2 + 1]; break; case 10: heads = list[i * 2 + 1]; break; default: MISUSE("a wish %u", list[i * 2]); }
     if (kind == 32 && (format != 1 || heads != 3 || (rate != 2 && rate != 4) || (is("cbr") && rate != 2))) { MISUSE("settings %d %d %d", format, rate, heads); return 1; }
     if (kind == -1 && n) MISUSE("wishes for changing pictures");
@@ -126,7 +138,7 @@ OUT int vaCreateSurfaces(void *dpy, unsigned format, unsigned w, unsigned h, uin
         char *a = wish + i * 24; if (U32(a, 4) != 2) MISUSE("a wish that isn't for setting");
         if (U32(a, 0) == 6 && U32(a, 8) == 1) memory = U32(a, 16); else if (U32(a, 0) == 7 && U32(a, 8) == 3) about = (char *)U64(a, 16); else MISUSE("a wish %u of kind %u", U32(a, 0), U32(a, 8));
     }
-    if (!about && (format != 1 || w % 64 || h % 64 || wishes)) MISUSE("pictures of format %u, %u by %u", format, w, h);
+    if (!about && ((format != 1 && format != 0x100) || w % 64 || h % 64 || wishes)) MISUSE("pictures of format %u, %u by %u", format, w, h);
     if (about) {
         if (is("noshare")) return 1;
         if (memory != 0x40000000 || n != 1 || U32(about, 4) != w || U32(about, 8) != h || U32(about, 80) != 1 || !U32(about, 88) || U32(about, 88) > 4 || !U32(about, 12) || U32(about, 12) > U32(about, 88)) { MISUSE("a shared picture that isn't described well"); return 1; }
@@ -136,7 +148,7 @@ OUT int vaCreateSurfaces(void *dpy, unsigned format, unsigned w, unsigned h, uin
     }
     for (unsigned i = 0; i < n; i++) {
         out[i] = add(PICTURE); Thing *t = &things[out[i] & 65535]; t->w = w; t->h = h; t->format = format;
-        if (!about) { t->d = malloc(t->n = w * h * 3 / 2); memset(t->d, 0x99, t->n); continue; }
+        if (!about) { t->d = malloc(t->n = w * h * 3 / 2 * (format == 1 ? 1 : 2)); memset(t->d, 0x99, t->n); continue; }
         for (unsigned k = 0; k < U32(about, 12); k++) { off_t s = lseek(U32(about, 16 + k * 16), 0, SEEK_END); if (s < 0 || (uint32_t)s != U32(about, 20 + k * 16)) MISUSE("file %u of a shared picture", k); if (U64(about, 24 + k * 16) != U64(about, 24)) MISUSE("two layouts"); }
         for (unsigned k = 0; k < U32(about, 88); k++) if (U32(about, 92 + k * 4) >= U32(about, 12)) MISUSE("a part in no file");
         t->file = dup(U32(about, 16)); t->offset = U32(about, 108); t->pitch = U32(about, 124); t->letters = U32(about, 84);
@@ -149,23 +161,24 @@ OUT int vaDestroySurfaces(void *dpy, uint32_t *list, int n) { CHECK; for (int i 
 /* Work: encoding, or changing pictures. */
 static struct { uint32_t work, into, list[64]; int n; } now;
 static struct { int w, h, pictures, since, ready, bits, rate; uint32_t slots[8]; } enc;
+static struct { int pictures; } dec;
 OUT int vaCreateContext(void *dpy, uint32_t config, int w, int h, int flag, uint32_t *list, int n, uint32_t *out) {
     CHECK; GET(c, CONFIG, config); int way = c->way; if (way != 10 && flag != 1) MISUSE("flags %d", flag); if (way == 10 && is("nostart")) return -1;
     if (w % 64 || h % 64) MISUSE("work on %d by %d", w, h);
     for (int i = 0; i < n; i++) if (!get(PICTURE, list[i], __func__)) return 6;
-    *out = add(WORK); Thing *t = &things[*out & 65535]; t->way = way; t->w = w; t->h = h; if (way != 10) memset(&enc, 0, sizeof enc); return 0;
+    *out = add(WORK); Thing *t = &things[*out & 65535]; t->way = way; t->w = w; t->h = h; t->type = c->type; t->format = c->format; if (way == 6 || way == 8) memset(&enc, 0, sizeof enc); return 0;
 }
 OUT int vaDestroyContext(void *dpy, uint32_t n) { CHECK; GET(t, WORK, n); drop(t); return 0; }
 OUT int vaCreateBuffer(void *dpy, uint32_t work, int type, unsigned size, unsigned n, void *data, uint32_t *out) {
-    CHECK; GET(c, WORK, work); if (n != 1) MISUSE("%u buffers in one", n); if ((type == 21) != !data) MISUSE("a buffer of kind %d %s data", type, data ? "with" : "without");
-    *out = add(BUFFER); Thing *t = &things[*out & 65535]; t->type = type; t->n = size; t->owner = work; t->d = malloc(size + 48 * 4); t->way = c->way; if (data) memcpy(t->d, data, size); return 0;
+    CHECK; GET(c, WORK, work); if (n != 1 && (c->way != 1 || type != 4 || !n)) MISUSE("%u buffers in one", n); size *= n; if ((type == 21) != !data) MISUSE("a buffer of kind %d %s data", type, data ? "with" : "without");
+    *out = add(BUFFER); Thing *t = &things[*out & 65535]; t->type = type; t->n = size; t->owner = work; t->many = n; t->d = malloc(size + 48 * 4); t->way = c->way; if (data) memcpy(t->d, data, size); return 0;
 }
 OUT int vaDestroyBuffer(void *dpy, uint32_t n) { CHECK; GET(t, BUFFER, n); if (t->open) MISUSE("a buffer ends while it's open"); if (t->busy) MISUSE("a buffer ends while the chip fills it"); drop(t); return 0; }
 OUT int vaMapBuffer(void *dpy, uint32_t n, void **out) { CHECK; GET(t, BUFFER, n); if (t->open) MISUSE("a buffer is opened twice"); if (t->busy) MISUSE("data is read before it's there"); if (t->type != 21 && t->type != 9) MISUSE("a buffer of kind %d is opened", t->type); t->open = 1; *out = t->d; return 0; }
 OUT int vaUnmapBuffer(void *dpy, uint32_t n) { CHECK; GET(t, BUFFER, n); if (!t->open) MISUSE("a buffer is closed twice"); t->open = 0; return 0; }
 OUT int vaBeginPicture(void *dpy, uint32_t work, uint32_t into) { CHECK; GET(c, WORK, work); GET(p, PICTURE, into); if (now.work) MISUSE("two pictures at once"); if (p->busy) MISUSE("a picture is used while the chip works on it"); (void)c; now.work = work; now.into = into; now.n = 0; return 0; }
 OUT int vaRenderPicture(void *dpy, uint32_t work, uint32_t *list, int n) { CHECK; if (work != now.work) MISUSE("another picture"); for (int i = 0; i < n; i++) { GET(b, BUFFER, list[i]); if (b->owner != (int)work) MISUSE("a buffer of other work"); if (now.n < 64) now.list[now.n++] = list[i]; } return 0; }
-OUT int vaSyncSurface(void *dpy, uint32_t n) { CHECK; GET(t, PICTURE, n); if (t->busy) { if (is("slow")) usleep(5000); Thing *b = &things[(t->busy) & 65535]; b->busy = 0; t->busy = 0; } return 0; }
+OUT int vaSyncSurface(void *dpy, uint32_t n) { CHECK; GET(t, PICTURE, n); if (t->made < 0) return 23; if (t->busy) { if (is("slow")) usleep(5000); Thing *b = &things[(t->busy) & 65535]; b->busy = 0; t->busy = 0; } return 0; }
 
 static int change(void) {
     if (now.n != 1) { MISUSE("%d buffers to change a picture", now.n); return 1; }
@@ -276,20 +289,65 @@ static int encode(Thing *work) {
     for (int i = 0; i < parts; i++) { char *s = (char *)to->d + i * 48; int m = i + 1 < parts ? len / parts : len - done; U32(s, 0) = m; U32(s, 8) = is("broken") && n == 24 ? 0x8000 : 0; U64(s, 16) = (uint64_t)(to->d + 48 * parts + done); U64(s, 24) = i + 1 < parts ? (uint64_t)(s + 48) : 0; memcpy(to->d + 48 * parts + done, out + done, m); done += m; }
     free(out); to->busy = 1; in->busy = U32(pic, 8); enc.pictures++; return 0;
 }
+/* Decoding. What was told goes to the file, along with which pictures it says that others are in: by number, from 1 on. With noise over it, what's
+   shown has 100000 more. */
+static int number(uint32_t n) { if (n == NONE) return 0; Thing *t = get(PICTURE, n, "a picture that another is made from"); return t ? t->made : -1; }
+static void paint(Thing *t, int n, int w, int h) {
+    int big = t->format == 1 ? 1 : 2; memset(t->d, 0x99, t->n); t->made = n; if (n > 100000) n = n - 100000 + 128;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) t->d[(y * t->w + x) * big + big - 1] = n * 37 + x + y * 3;
+    for (int y = 0; y < (h + 1) / 2; y++) for (int x = 0; x < (w + 1) / 2; x++) { uint8_t *p = t->d + ((t->h + y) * t->w + x * 2) * big + big - 1; p[0] = n * 11 + x + y * 5; p[big] = n * 13 + x + y * 7; }
+    /* Two bytes for each: only the upper one counts, as they come from 8 bits. */
+    if (big == 2) { for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) t->d[(y * t->w + x) * 2] = 0; for (int y = 0; y < (h + 1) / 2; y++) for (int x = 0; x < (w + 1) / 2 * 2; x++) t->d[((t->h + y) * t->w + x) * 2] = 0; }
+}
+static int decode(Thing *work) {
+    int av1 = work->type == 32; if (now.n != 3) { MISUSE("%d buffers to decode", now.n); return 1; }
+    Thing *a = &things[now.list[0] & 65535], *p = &things[now.list[1] & 65535], *d = &things[now.list[2] & 65535], *into = &things[now.into & 65535], *out = into;
+    if (a->type != 0 || p->type != 4 || d->type != 5 || a->n != (av1 ? 1160 : 92) || p->n != (size_t)p->many * (av1 ? 40 : 316)) { MISUSE("other buffers to decode"); return 1; }
+    int n = ++dec.pictures; if (is("stops") && n == 7) return 1;
+    if (into->format != work->format) MISUSE("a picture with other bits");
+    int w = U16(a->d, av1 ? 32 : 0) + av1, h = U16(a->d, av1 ? 34 : 2) + av1; if (w > into->w || h > into->h) { MISUSE("%d by %d in %d by %d", w, h, into->w, into->h); return 1; }
+    char refs[200]; int at = 0; uint32_t *list = (uint32_t *)(a->d + (av1 ? 40 : 4));
+    for (int i = 0; i < 8; i++) { if (list[i] == now.into) MISUSE("it's written over a picture that's still needed"); at += snprintf(refs + at, sizeof refs - at, " %d", number(list[i])); }
+    if (av1) {
+        if (U32(a->d, 8) != now.into) MISUSE("it goes somewhere else"); int noise = U32(a->d, 240) & 1; out = get(PICTURE, U32(a->d, 12), __func__); if (!out) return 6;
+        if (noise != (out != into)) MISUSE("a place for noise"); for (int i = 0; i < 8; i++) if (list[i] == U32(a->d, 12)) MISUSE("noise is written over a picture that's still needed");
+        if (p->many != U8(a->d, 416) * U8(a->d, 417)) MISUSE("%d pieces", p->many);
+    }
+    /* The pieces follow each other. Before each but the first and the last is how long it is, less 1. */
+    unsigned end = 0, before = 0; if (!av1 && p->many != 1) MISUSE("more than one piece");
+    for (int i = 0; i < p->many; i++) {
+        uint8_t *s = p->d + i * (av1 ? 40 : 316); unsigned size = U32(s, 0), from = U32(s, 4); if (U32(s, 8) || !size || from < end || (uint64_t)from + size > d->n) { MISUSE("piece %d", i); return 1; }
+        if (av1 && (U16(s, 12) != i / U8(a->d, 416) || U16(s, 14) != i % U8(a->d, 416) || U16(s, 16) || U16(s, 18) != p->many - 1)) MISUSE("piece %d is somewhere else", i);
+        if (!i && from) MISUSE("something is before the first piece");
+        if (i && i + 1 == p->many) { if (from != end) MISUSE("%u bytes before the last piece", from - end); }
+        else if (i) { if (i == 1) before = from - end; unsigned v = 0; if (from - end != before || !before || before > 4) MISUSE("%u bytes before piece %d", from - end, i); else for (unsigned k = 0; k < before; k++) v |= (unsigned)d->d[end + k] << 8 * k; if (v != size - 1) MISUSE("piece %d has another size", i); }
+        end = from + size;
+    }
+    if (end != d->n) MISUSE("something is behind the last piece");
+    static const char digits[] = "0123456789abcdef"; char *hex = malloc(a->n * 2 + 1), *more = calloc(1, 633); for (size_t i = 0; i < a->n; i++) { hex[i * 2] = digits[a->d[i] >> 4]; hex[i * 2 + 1] = digits[a->d[i] & 15]; } hex[a->n * 2] = 0;
+    if (!av1) for (int i = 0; i < 316; i++) { more[i * 2] = digits[p->d[i] >> 4]; more[i * 2 + 1] = digits[p->d[i] & 15]; }
+    NOTE("told %d from%s, %d bytes %08x: %s %s", n, refs, (int)d->n, crc(0, d->d, d->n), hex, more); free(hex); free(more);
+    paint(into, n, w, h); if (out != into) paint(out, 100000 + n, w, h); if (is("spoils") && n == 7) out->made = -1; return 0;
+}
 OUT int vaEndPicture(void *dpy, uint32_t work) {
     CHECK; GET(c, WORK, work); if (work != now.work) { MISUSE("another picture ends"); return 1; }
-    int r = c->way == 10 ? change() : encode(c); now.work = 0; return r;
+    int r = c->way == 10 ? change() : c->way == 1 ? decode(c) : encode(c); now.work = 0; return r;
 }
 
 /* Pictures in memory. */
 OUT int vaCreateImage(void *dpy, char *form, int w, int h, char *out) {
-    CHECK; if (U32(form, 0) != 0x3231564e || U32(form, 4) != 1 || U32(form, 8) != 12) MISUSE("another kind of picture"); int pitch = (w + 255) / 256 * 256, low = (h + 1) / 2;
-    uint32_t b = add(BUFFER), i = add(IMAGE); Thing *t = &things[b & 65535]; t->type = 9; t->n = pitch * (h + low); t->d = malloc(t->n); t = &things[i & 65535]; t->owner = b; t->w = w; t->h = h; t->pitch = pitch;
+    CHECK; int big = U32(form, 0) == 0x30313050 ? 2 : 1; if ((big == 1 && U32(form, 0) != 0x3231564e) || U32(form, 4) != 1 || U32(form, 8) != 12u * big) MISUSE("another kind of picture"); int pitch = (w * big + 255) / 256 * 256, low = (h + 1) / 2;
+    uint32_t b = add(BUFFER), i = add(IMAGE); Thing *t = &things[b & 65535]; t->type = 9; t->n = pitch * (h + low); t->d = malloc(t->n); t = &things[i & 65535]; t->owner = b; t->w = w; t->h = h; t->pitch = pitch; t->format = big == 2 ? 0x100 : 1;
     memset(out, 0, 120); U32(out, 0) = i; memcpy(out + 4, form, 48); U32(out, 52) = b; U16(out, 56) = w; U16(out, 58) = h; U32(out, 60) = pitch * (h + low); U32(out, 64) = 2; U32(out, 68) = U32(out, 72) = pitch; U32(out, 84) = pitch * h; return 0;
 }
 OUT int vaDestroyImage(void *dpy, uint32_t n) { CHECK; GET(t, IMAGE, n); drop(&things[t->owner & 65535]); drop(t); return 0; }
 OUT int vaPutImage(void *dpy, uint32_t to, uint32_t image, int x, int y, unsigned w, unsigned h, int tx, int ty, unsigned tw, unsigned th) {
     CHECK; GET(p, PICTURE, to); GET(i, IMAGE, image); Thing *b = &things[i->owner & 65535]; if (x || y || tx || ty || w != tw || h != th || (int)w != i->w || (int)h != i->h) MISUSE("it would be stretched"); if (b->open) MISUSE("a picture is taken while it's open"); if (p->busy) MISUSE("a picture is written while the chip reads it");
     for (unsigned r = 0; r < h; r++) memcpy(p->d + r * p->w, b->d + r * i->pitch, w); for (unsigned r = 0; r < (h + 1) / 2; r++) memcpy(p->d + (p->h + r) * p->w, b->d + (i->h + r) * i->pitch, w); return 0;
+}
+OUT int vaGetImage(void *dpy, uint32_t from, int x, int y, unsigned w, unsigned h, uint32_t image) {
+    CHECK; GET(p, PICTURE, from); GET(i, IMAGE, image); Thing *b = &things[i->owner & 65535]; int big = i->format == 1 ? 1 : 2;
+    if (x || y || (int)w != i->w || (int)h != i->h || (int)w != p->w || (int)h != p->h || i->format != p->format) MISUSE("it would be stretched"); if (b->open) MISUSE("a picture is written while it's open"); if (p->busy || p->made < 1) MISUSE("a picture that isn't there");
+    for (unsigned r = 0; r < h * 3 / 2; r++) memcpy(b->d + r * i->pitch, p->d + r * p->w * big, w * big); return 0;
 }
 #endif

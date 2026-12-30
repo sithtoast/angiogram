@@ -1,6 +1,6 @@
 # Angiogram
 
-Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no FFmpeg in it, and the only C passes calls on to the video chip's driver on Linux, as Blood can't call what it only finds at run time. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or on Linux through NVIDIA's driver (NVDEC and NVENC), or through VA-API for AMD's and Intel's chips, which so far only encode AV1. Programs don't have to know which.
+Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no FFmpeg in it, and the only C passes calls on to the video chip's driver on Linux, as Blood can't call what it only finds at run time. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or on Linux through NVIDIA's driver (NVDEC and NVENC), or through VA-API for AMD's and Intel's chips, which so far only do AV1 and VP9. Programs don't have to know which.
 
 | | On a Mac | On Linux with an NVIDIA chip | On Linux without one |
 |---|---|---|---|
@@ -10,8 +10,9 @@ Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and enc
 | Decoding MPEG-2 | macOS's own decoder | The chip | Not possible |
 | Decoding MPEG-4 (Xvid, DivX) | The decoder here | The chip, or the decoder here | The decoder here |
 | Decoding VC-1 (Blu-ray, HD DVD) | The decoder here | The chip, or the decoder here | The decoder here |
-| Decoding AV1 | [The chip](#vp8-vp9-and-av1) from the M3 on, or the decoder here | The chip, or the decoder here | The decoder here |
-| Decoding VP8 and VP9 | [The decoder here](#vp8-vp9-and-av1) | The chip, or the decoder here | The decoder here |
+| Decoding AV1 | [The chip](#vp8-vp9-and-av1) from the M3 on, or the decoder here | The chip, or the decoder here | [The chip](#amds-and-intels-chips), or the decoder here |
+| Decoding VP9 | [The decoder here](#vp8-vp9-and-av1) | The chip, or the decoder here | [The chip](#amds-and-intels-chips), or the decoder here |
+| Decoding VP8 | The decoder here | The chip, or the decoder here | The decoder here |
 | Deinterlacing | Here | Here | Here |
 | Encoding H.264 and HEVC | The chip | The chip | Not possible |
 | Encoding AV1 | Not possible | The chip | With [a chip of AMD or Intel](#amds-and-intels-chips) |
@@ -34,8 +35,9 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 | With AMD's and Intel's chips, on Fedora 45 | Radeon RX 7900 XTX (Mesa 26.2.3) | Intel Arrow Lake (iHD 26.2.4) |
 |---|---|---|
 | Encoding AV1 from the computer's memory, and a keyframe when asked for | Yes | Yes |
-| Another bitrate on the way | Yes: less than asked for | It goes down, but not far enough in the first second: 7342 kbit/s instead of 3000 |
-| Encoding pictures that are on the card | Yes, also a real screen of 3840 by 1080 with 10 bits | Not yet: Fedora's driver can't change colours. What's done instead was only tried with the made-up driver |
+| Another bitrate on the way | Yes, but it makes far less than asked for: about 360 kbit/s instead of 3000 with the test pictures | Yes. It takes about a second to get there |
+| Encoding pictures that are on the card | Yes, also a real screen of 3840 by 1080 with 10 bits | Yes, with 8 bits. No screen was on it |
+| Decoding AV1 and VP9 | Not yet, only with the made-up driver | Not yet, only with the made-up driver |
 
 A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
 
@@ -82,7 +84,7 @@ let c = angiogram.find_chip()?
 if c.encodes.contains(.H264) { say("video is encoded by the ${c.name}") }
 ```
 
-It takes a moment, so ask once. A PC can have several graphics cards: `find_chips` gives them all, and with the `card` of one in `Options`, that one encodes. There can be more kinds of video later, so end a `match` over `Codec` with `_`. `open_decoder` and `open_encoder` look for themselves, and fail with the reason if there's nothing that can do it.
+It takes a moment, so ask once. A PC can have several graphics cards: `find_chips` gives them all, and with the `card` of one in `Options`, that one encodes. `open_decoder` and `open_either` take a `card` too. There can be more kinds of video later, so end a `match` over `Codec` with `_`. `open_decoder` and `open_encoder` look for themselves, and fail with the reason if there's nothing that can do it.
 
 ### Decoding
 
@@ -105,7 +107,7 @@ while d.take()? is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
 - The size can change on the way. Look at each picture's `width` and `height`.
 - `dot_w` and `dot_h` say how wide and high a dot is. Older channels often have dots that aren't square.
 - HEVC can come with all its 10 bits: `open_decoder(.Hevc, deep: true)`. Pictures are then `P010`: like `Nv12`, but each number has two bytes, with the 10 bits at the upper end. Without `deep`, 10 bits become 8.
-- `light` says whether HEVC, or AV1 with a Mac's chip, is HDR (`Pq` or `Hlg`). The numbers stay as they are in the video: bringing HDR down to a common screen is up to you.
+- `light` says whether HEVC, or AV1 with a chip of Apple, AMD or Intel, is HDR (`Pq` or `Hlg`). The numbers stay as they are in the video: bringing HDR down to a common screen is up to you.
 - `take_raw` gives a picture where its maker has it, without copying it. `place` says what that is: so far only a `CVPixelBuffer` on a Mac, for showing it with Metal or Core Image. There can be other kinds later, so end a `match` over it with `_`. Close it soon. Pictures from NVIDIA's chip and from the decoders here only come as copies, so it fails for them, and `take` still gives them.
 - If the chip can't do some H.264, MPEG-4 or VC-1, or stops doing it on the way, the decoder here goes on from the last keyframe. No picture is missing or comes twice, and `uses_chip` says who does it.
 - When the times jump back, as when a source begins again, it goes on at the next keyframe. `restart` does that too, but drops what wasn't taken.
@@ -158,6 +160,8 @@ while e.take()? is .Some(p) { send(p.data, p.key) }
 - `add_shared` is for once per picture: a screen goes round in a few. `drop_shared` forgets one. You can close the files after `add_shared`. Leave the picture as it is until its packet is there.
 - The card itself brings shared pictures into the colours of `Options`. They can have red, green and blue with 8 bits (`XR24`, `AR24`, `XB24`, `AB24`) or 10 (`XR30` and so on), or be `NV12` or `P010`. HDR isn't turned into plain colour.
 - Fedora builds Intel's driver without the part that changes colours. The encoder then gets shared pictures as they are, which only works with 8 bits of red, green and blue, and with `Hd`. Others fail at `push_shared`: use `push` for them, or Intel's full driver.
+
+They also decode AV1 and VP9 with 4:2:0 and 8 or 10 bits, if the driver offers it. `open_either` is best for that: where the chip can't do a video, or stops doing it, the decoder here goes on from the last keyframe. Each packet is decoded when it's pushed, and its picture is copied to the computer's memory. Film grain is added by the chip.
 
 ### MPEG-4
 
@@ -242,7 +246,7 @@ while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
 - MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.
 - VC-1 of the Simple and Main Profile, which is WMV3 in `.wmv` files. VC-1 can also ask for a picture to be stretched, or for only a part of it to be shown. That's ignored.
 - Encode pictures that are on the graphics chip without copying them, but for AMD's and Intel's on Linux.
-- Decode, or encode H.264 or HEVC, with AMD's or Intel's chips. Fedora's drivers don't offer those two for encoding, for either maker.
+- H.264, HEVC and the older kinds with AMD's or Intel's chips. Fedora's drivers don't offer to encode H.264 or HEVC, for either maker.
 
 ## Licence
 
@@ -254,7 +258,7 @@ The places and numbers for NVIDIA's driver follow its public definitions, and no
 
 ## Adding another chip
 
-`src/decoder.blood` and `src/encoder.blood` don't know any chip. They keep pictures in order, wait for keyframes, and hand the work to a maker: `mac_decoder.blood`, `nvidia_decoder.blood`, `va_encoder.blood`, or a decoder here. A new one, such as Vulkan's video functions on Windows, needs a file of its own for each, its calls in the bundle `Chip`, and a line where the others are chosen and called. If it keeps pictures where they can be shown without copying, that's another kind of `Place`.
+`src/decoder.blood` and `src/encoder.blood` don't know any chip. They keep pictures in order, wait for keyframes, and hand the work to a maker: `mac_decoder.blood`, `nvidia_decoder.blood`, `va_decoder.blood`, `va_encoder.blood`, or a decoder here. A new one, such as Vulkan's video functions on Windows, needs a file of its own for each, its calls in the bundle `Chip`, and a line where the others are chosen and called. If it keeps pictures where they can be shown without copying, that's another kind of `Place`.
 
 ## Testing
 
@@ -273,4 +277,6 @@ BLOOD_CC=CC blood build angiogram.card.main --release --target aarch64-unknown-l
 test/va/check.py arm64 build/linux build/va
 ```
 
-On a PC, `sudo ./card` says what its cards made of test pictures and of the screen, and how long it took.
+With `decoding` or `encoding` after that, it's only that half. What the driver is told to decode is compared with what FFmpeg reads in the same film.
+
+On a PC, `sudo ./card` says what its cards made of test pictures and of the screen, and how long it took. `test/va/films.py build/linux/card` puts films behind it, which it then also decodes with each card, and compares with the decoders here.

@@ -5,6 +5,7 @@
 /// - the decoders here, in `h264.blood`, `mpeg4.blood` and `vc1.blood`
 /// - a Mac, in `mac_decoder.blood`
 /// - an NVIDIA chip, in `nvidia_decoder.blood`
+/// - one of AMD's or Intel's on Linux, in `va_decoder.blood`
 ///
 /// Another one, such as Vulkan's for all chips, only needs a file of its own, a line in `open_decoder`, `Decoder.push`,
 /// `Decoder.flush` and `Decoder.close` each, and its calls in the bundle `Chip`. Programs stay as they are.
@@ -73,6 +74,8 @@ pub linear struct Decoder {
     priv mac: Vec<MacDecoder>,
     /// An NVIDIA chip, if there's one that should do it.
     priv nvidia: Vec<NvidiaDecoder>,
+    /// One of AMD's or Intel's.
+    priv va: Vec<VaDecoder>,
     priv headers: Headers,
     priv chip: bool,
     /// What's decoded and not taken, by when it's shown.
@@ -117,7 +120,9 @@ pub linear struct Decoder {
 /// both the chip and the decoders here, which need `std.tasks.Tasks`.
 ///
 /// With `deep`, pictures come with 10 bits, also from video with 8. That's for HEVC, VP9 and AV1 only.
-pub fn open_decoder(codec: Codec, chip: bool = true, deep: bool = false) -> Decoder needs { Chip } fails { Error } { begin_decoder(codec, chip, deep, false, false)? }
+///
+/// `card` is the number of one of the `find_chips`, if a certain graphics card should do it. With 0, it's the first that can.
+pub fn open_decoder(codec: Codec, chip: bool = true, deep: bool = false, card: u64 = 0) -> Decoder needs { Chip } fails { Error } { begin_decoder(codec, chip, deep, false, false, card)? }
 
 /// Whether the decoder for it here needs `std.tasks.Tasks`, or is among those that do.
 priv fn is_free(codec: Codec) -> bool { codec == .Vp8 || codec == .Vp9 || codec == .Av1 }
@@ -125,27 +130,33 @@ priv fn is_free(codec: Codec) -> bool { codec == .Vp8 || codec == .Vp9 || codec 
 /// With `as_is`, pictures stay as the chip gives them, with as many bits as they have, and it fails right away if the chip can't
 /// do something, so that another decoder can go on. See `nvidia_decoder`. With `shows`, a Mac makes them
 /// ready to be shown where they are.
-priv fn begin_decoder(codec: Codec, chip: bool, deep: bool, as_is: bool, shows: bool) -> Decoder needs { Chip } fails { Error } {
+priv fn begin_decoder(codec: Codec, chip: bool, deep: bool, as_is: bool, shows: bool, card: u64) -> Decoder needs { Chip } fails { Error } {
     if deep && codec != .Hevc && codec != .Vp9 && codec != .Av1 { fail Error { what: "only HEVC, VP9 and AV1 can be decoded to 10 bits" } }
     if is_free(codec) && (!chip || std.os.target() is .MacOs && codec != .Av1) { fail Error { what: "there's no chip for this kind of video. `open_either` also decodes it without one" } }
     let mac = Vec.new_linear<MacDecoder>()
     let nvidia = Vec.new_linear<NvidiaDecoder>()
-    // Only one of them can fail, and never after the other was made.
+    let va = Vec.new_linear<VaDecoder>()
+    // Only one of them can be made, and the last one says why there's none.
     let wrong: Option<Error> = .None
     // Without the chip, these are decoded here.
     let own = codec == .H264 || codec == .Mpeg4 || codec == .Vc1
     if std.os.target() is .MacOs {
         try { mac.push_linear(mac_decoder(codec, chip, deep, as_is, shows)?) } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } }
     } else if chip || !own {
-        try { nvidia.push_linear(nvidia_decoder(codec, deep, as_is)?) } catch { Error { what, code } => { if !own { wrong = .Some(Error { what, code }) } } }
+        if card == 0 { try { nvidia.push_linear(nvidia_decoder(codec, deep, as_is)?) } catch { Error { what, code } => { if !own { wrong = .Some(Error { what, code }) } } } }
+        if nvidia.is_empty() && (codec == .Vp9 || codec == .Av1) {
+            try { va.push_linear(va_decoder(codec, deep, as_is, card)?); wrong = .None }
+            catch { Error { what, code } => { wrong = .Some(if wrong is .Some(w) { Error { what: "${w.what}. And $what", code } } else { Error { what, code } }) } }
+        }
     }
     if wrong is .Some(w) {
         Vec.drain_with(move mac) { move m => MacDecoder.close(move m) }
         Vec.drain_with(move nvidia) { move n => NvidiaDecoder.close(move n) }
+        Vec.drain_with(move va) { move v => VaDecoder.close(move v) }
         fail w
     }
     Decoder {
-        mac: move mac, nvidia: move nvidia, headers: Headers { codec, sets: [] }, chip, held: [],
+        mac: move mac, nvidia: move nvidia, va: move va, headers: Headers { codec, sets: [] }, chip, held: [],
         waiting: true, floor: std.i64.MIN, safe: std.i64.MIN, turn: 0, skipped: 0, damaged: 0, broken: false, worked: false, own: [], mpeg4: if codec == .Mpeg4 { [angiogram.mpeg4.decoder()] } else { [] },
         vc1: if codec == .Vc1 { [angiogram.vc1.decoder()] } else { [] }, kept: Kept {}, moments: [], misses: 0, cut_off: false, given: (0, std.i64.MIN),
     }
@@ -189,6 +200,7 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
     if !d.mpeg4.is_empty() { d.decode_mpeg4(p.body, at)?; return }
     if !d.vc1.is_empty() { d.decode_vc1(p.body, at)?; return }
     if !d.nvidia.is_empty() { d.decode_nvidia(data, at, decode_at, p.key)?; return }
+    if !d.va.is_empty() { d.decode_va(data, at)?; return }
     if d.mac.is_empty() { d.skipped += 1; return }
     d.mac[0].decode(p.body)?
     d.collect(at, p.key)?
@@ -198,7 +210,7 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
 priv fn Decoder.can_begin(d: Decoder, data: [u8]) -> bool {
     if !d.own.is_empty() { return true }
     if !d.nvidia.is_empty() { return d.nvidia[0].can_begin(d.headers, data) }
-    if !d.mpeg4.is_empty() || !d.vc1.is_empty() { return true }
+    if !d.mpeg4.is_empty() || !d.vc1.is_empty() || !d.va.is_empty() { return true }
     !d.mac.is_empty() && d.mac[0].session != 0
 }
 
@@ -217,6 +229,14 @@ priv fn Decoder.decode_nvidia(mut d: Decoder, data: [u8], at: i64, decode_at: i6
     d.drop_nvidia()
     if !d.new_own() { fail e }
     d.push(data, at, decode_at)?
+}
+
+/// Has a chip of AMD's or Intel's decode `data`. If it can't, `open_either` knows what to do.
+priv fn Decoder.decode_va(mut d: Decoder, data: [u8], at: i64) needs { Chip } fails { Error } {
+    let shown: Vec<Picture> = []
+    let failed: Option<Error> = try { d.va[0].decode(data, at, mut shown)?; .None } catch { Error { what, code } => .Some(Error { what, code }) }
+    d.keep(move shown)
+    if failed is .Some(e) { d.waiting = true; fail e }
 }
 
 /// Has the NVIDIA chip decode MPEG-4 or VC-1, whose headers the decoder here reads as well. If the chip can't do it or go on, that one does.
@@ -269,7 +289,7 @@ priv fn Decoder.drop_held(mut d: Decoder, last: i64) {
 
 /// Keeps pictures that came in the order they're shown.
 priv fn Decoder.keep(mut d: Decoder, move shown: Vec<Picture>) {
-    d.damaged += if d.nvidia.is_empty() { 0 } else { d.nvidia[0].take_damaged() }
+    d.damaged += if !d.nvidia.is_empty() { d.nvidia[0].take_damaged() } else if !d.va.is_empty() { d.va[0].take_damaged() } else { 0 }
     for p in move shown {
         d.worked = true
         d.misses = 0
@@ -489,6 +509,7 @@ pub fn Decoder.restart(mut d: Decoder) needs { Chip } {
     d.kept.clear()
     d.moments.clear()
     if !d.nvidia.is_empty() { d.nvidia[0].close_reader() }
+    if !d.va.is_empty() { d.va[0].restart() }
     d.safe = std.i64.MIN
     d.given = (0, std.i64.MIN)
     d.waiting = true
@@ -501,7 +522,7 @@ pub fn Decoder.damaged(d: Decoder) -> u64 { d.damaged }
 
 /// Whether the video chip does the work. It's only known after the first picture.
 pub fn Decoder.uses_chip(d: Decoder) -> bool needs { Chip } {
-    if !d.nvidia.is_empty() { return d.worked }
+    if !d.nvidia.is_empty() || !d.va.is_empty() { return d.worked }
     if !d.own.is_empty() || !d.mpeg4.is_empty() || !d.vc1.is_empty() { return false }
     !d.mac.is_empty() && d.mac[0].uses_chip()
 }
@@ -509,8 +530,9 @@ pub fn Decoder.uses_chip(d: Decoder) -> bool needs { Chip } {
 /// Stops the decoder. What wasn't taken is gone.
 pub fn Decoder.close(move d: Decoder) needs { Chip } {
     d.end_session()
-    let Decoder { mac, nvidia, held, .. } = move d
+    let Decoder { mac, nvidia, va, held, .. } = move d
     for h in held { drop_it(h.raw) }
     Vec.drain_with(move mac) { move m => MacDecoder.close(move m) }
     Vec.drain_with(move nvidia) { move n => NvidiaDecoder.close(move n) }
+    Vec.drain_with(move va) { move v => VaDecoder.close(move v) }
 }
