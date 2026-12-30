@@ -61,16 +61,16 @@ build/decode < in.ts | build/encode out.h264 6000000
 To add it to a package of yours:
 
 ```sh
-blood pkg add github:sithtoast/angiogram@v0.6.0 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
+blood pkg add github:sithtoast/angiogram@v0.7.0 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
   --allow-callback angiogram_nvidia_header --allow-callback angiogram_nvidia_coded --allow-callback angiogram_nvidia_shown
 ```
 
-Blood refuses to add it without those: they allow its calls to macOS and to NVIDIA's driver, and the functions that those call back, two for macOS and three for NVIDIA. For Linux, `lib/calls.c` is built too. You can also write it in your `package.blood` yourself:
+Blood refuses to add it without those: they allow its calls to macOS and to the drivers on Linux, and the functions that those call back, two for macOS and three for NVIDIA. For Linux, `lib/calls.c` is built too. You can also write it in your `package.blood` yourself:
 
 ```blood
 deps: [Dep {
     name: "angiogram"
-    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.6.0" }
+    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.7.0" }
     allow_ffi: true
     allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"]
 }]

@@ -2,7 +2,7 @@
 
 What's new in each version of Angiogram, newest first. **Breaking** marks what programs that use it have to change.
 
-## Unreleased
+## 0.7.0 (2026-12-29)
 
 - New: AMD's and Intel's chips on Linux, through VA-API.
   - They encode AV1, H.264 and HEVC, as far as the driver offers them. Fedora's own drivers only have AV1. RPM Fusion has fuller ones.
