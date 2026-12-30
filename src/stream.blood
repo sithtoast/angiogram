@@ -13,7 +13,7 @@ priv struct Piece {
     changed: bool = false,
 }
 
-/// The headers so far. For MPEG-2 that's the size and how it's scanned, and else the parameter sets as they came.
+/// The headers so far. For MPEG-2 that's the size and how it's scanned, for AV1 the sequence header, and else the parameter sets as they came.
 priv struct Headers {
     codec: Codec,
     sets: Vec<Vec<u8>>,
@@ -43,7 +43,7 @@ priv fn read_piece(mut h: Headers, d: [u8]) -> Piece {
     match h.codec {
         .Mpeg2 => h.read_mpeg2(d), .Mpeg4 => read_mpeg4(d), .Vc1 => read_vc1(d),
         // These have no marks. A chip gets them as they are.
-        .Vp8 => read_whole(d, angiogram.vp8.is_key(d)), .Vp9 => read_whole(d, angiogram.vp9.is_key(d)), .Av1 => read_whole(d, angiogram.av1.is_key(d)),
+        .Vp8 => read_whole(d, angiogram.vp8.is_key(d)), .Vp9 => read_whole(d, angiogram.vp9.is_key(d)), .Av1 => h.read_av1(d),
         _ => h.read_units(d),
     }
 }
@@ -88,6 +88,17 @@ priv fn read_mpeg4(d: [u8]) -> Piece {
 }
 
 priv fn read_whole(d: [u8], key: bool) -> Piece { Piece { body: std.bytes.Bytes.new(), key, picture: d.len() > 0 } }
+
+/// A Mac wants the pieces with their sizes, and the header apart. Other chips read all of it themselves.
+priv fn Headers.read_av1(mut h: Headers, d: [u8]) -> Piece {
+    let p = read_whole(d, angiogram.av1.is_key(d))
+    if !(std.os.target() is .MacOs) { return p }
+    p.body.push_bytes(angiogram.av1.as_sample(d))
+    if !p.key { return p }
+    let .Some(found) = angiogram.av1.header(d) else { return p }
+    if h.sets.is_empty() || h.sets[0] != found.piece { h.sets = [found.piece]; p.changed = true }
+    p
+}
 
 /// Here too. Whether there's a picture, and what kind, only that decoder knows.
 priv fn read_vc1(d: [u8]) -> Piece {

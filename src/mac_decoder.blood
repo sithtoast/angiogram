@@ -11,10 +11,15 @@ linear struct MacDecoder {
     /// Where macOS puts what it decoded.
     queue: u64,
     chip: bool,
+    /// Whether pictures have 10 bits.
     deep: bool,
+    /// For AV1: pictures have as many bits as the video. If they aren't for showing, they also keep its range of brightness, which `full` says.
+    as_is: bool,
+    shows: bool,
+    full: bool,
     /// The shape of a dot, for H.264 and HEVC.
     dot: (u64, u64),
-    /// What the brightness means, for HEVC.
+    /// What the brightness means, for HEVC and AV1.
     light: Light,
 }
 
@@ -22,13 +27,14 @@ linear struct MacDecoder {
 @derive(Copy, Eq)
 priv enum Heard { Same, Fresh, Damaged }
 
-priv fn mac_decoder(chip: bool, deep: bool) -> MacDecoder needs { Mac } fails { Error } {
+priv fn mac_decoder(codec: Codec, chip: bool, deep: bool, as_is: bool, shows: bool) -> MacDecoder needs { Mac } fails { Error } {
+    if codec == .Av1 && !mac_has_av1() { fail Error { what: "this Mac's chip has no decoder for AV1" } }
     let queue: u64 = 0
     if std.os.target() is .MacOs {
         let made = Mac.queue(0, 16, mut queue)
         if made != 0 { fail Error { what: "macOS didn't make a queue", code: made } }
     }
-    MacDecoder { session: 0, format: 0, queue, chip, deep, dot: (1, 1), light: .Plain }
+    MacDecoder { session: 0, format: 0, queue, chip, deep, as_is, shows, full: false, dot: (1, 1), light: .Plain }
 }
 
 /// Takes in new headers. After `Fresh`, `start` has to follow.
@@ -36,7 +42,13 @@ fn MacDecoder.hear(mut m: MacDecoder, h: Headers) -> Heard needs { Mac } {
     if !(std.os.target() is .MacOs) { return .Same }
     let next: u64 = 0
     let made: i32 = 0
-    if h.codec == .Mpeg2 {
+    let (deep, full) = (m.deep, m.full)
+    if h.codec == .Av1 {
+        if h.sets.is_empty() { return .Same }
+        let .Some(s) = angiogram.av1.header(h.sets[0]) else { return .Damaged }
+        next = av1_format(s)
+        if m.as_is { m.deep = s.deep > 8; m.full = s.full && !m.shows }
+    } else if h.codec == .Mpeg2 {
         // 'mp2v'.
         made = Mac.format(0, 1836069494, h.width.to_i32(), h.height.to_i32(), 0, mut next)
     } else {
@@ -58,14 +70,14 @@ fn MacDecoder.hear(mut m: MacDecoder, h: Headers) -> Heard needs { Mac } {
     drop_it(m.format)
     m.format = next
     m.dot = dot_of(next)
-    if h.codec == .Hevc { m.light = light_of(next) }
-    if m.session != 0 && Mac.accepts(m.session, next) != 0 { .Same } else { .Fresh }
+    if h.codec == .Hevc || h.codec == .Av1 { m.light = light_of(next) }
+    if m.session != 0 && deep == m.deep && full == m.full && Mac.accepts(m.session, next) != 0 { .Same } else { .Fresh }
 }
 
 /// Begins a session for the format. The answer is macOS's number for what went wrong, or 0.
 fn MacDecoder.start(mut m: MacDecoder) -> i32 needs { Mac } {
     if !(std.os.target() is .MacOs) { return 0 }
-    let wish = picture_wish(m.deep)
+    let wish = picture_wish(m.deep, m.full)
     let session: u64 = 0
     let how: u64 = if m.chip { 0 } else { processor_wish() }
     let made = Mac.new_decoder(0, m.format, how, wish, Caller { f: Mac.got_picture_address(), about: m.queue }, mut session)
@@ -144,8 +156,8 @@ pub fn got_picture(queue: u64, about: u64, status: i32, info: u32, picture: u64)
     if Mac.put_in(queue, picture) != 0 { Mac.release(picture) }
 }
 
-/// Copies a picture from macOS's memory, which has gaps after each row.
-priv fn copy_out(h: Held, deep: bool, light: Light) -> Picture needs { Mac } fails { Error } {
+/// Copies a picture from macOS's memory, which has gaps after each row. With `even`, an odd width or height goes up by one, as `either.blood` wants it.
+priv fn copy_out(h: Held, even: bool) -> Picture needs { Mac } fails { Error } {
     if !(std.os.target() is .MacOs) { fail Error { what: "this needs macOS" } }
     let width = Mac.width(h.raw)
     let height = Mac.height(h.raw)
@@ -155,13 +167,17 @@ priv fn copy_out(h: Held, deep: bool, light: Light) -> Picture needs { Mac } fai
     // Both colour parts of a dot take as much as two dots of brightness, so an odd width goes up.
     let wide = (width + 1) / 2 * 2
     let low = (height + 1) / 2
+    let (deep, light) = (h.deep, h.light)
     let size: u64 = if deep { 2 } else { 1 }
-    let bright = width * height * size
+    let (across, rows) = if even { (wide, low * 2) } else { (width, height) }
+    let bright = across * rows * size
     let pixels = std.bytes.Bytes.zeroed(bright + wide * low * size)
-    rows_out(Mac.plane(h.raw, 0), Mac.row(h.raw, 0), mut pixels.slice_mut(0, bright), width * size)
+    rows_out(Mac.plane(h.raw, 0), Mac.row(h.raw, 0), mut pixels.slice_mut(0, across * height * size), across * size)
+    // What the chip has below an odd height isn't for others to see. The last row is close to that.
+    if rows > height && height > 0 { let last = pixels.view_range(across * (height - 1) * size, across * height * size).to_vec(); let _ = std.slice.copy_bytes(mut pixels.slice_mut(across * height * size, bright), last) }
     rows_out(Mac.plane(h.raw, 1), Mac.row(h.raw, 1), mut pixels.slice_mut(bright, bright + wide * low * size), wide * size)
     let _ = Mac.unlock(h.raw, 1)
-    Picture { pixels: move pixels, width, height, at: h.at, interlaced: h.interlaced, top_first: h.top_first, dot_w: h.dot_w, dot_h: h.dot_h, deep, light }
+    Picture { pixels: move pixels, width, height, at: h.at, interlaced: h.interlaced, top_first: h.top_first, dot_w: h.dot_w, dot_h: h.dot_h, deep, light, bits: if deep { 10 } else { 8 } }
 }
 
 priv fn rows_out(from: u64, far: u64, mut to: [u8], w: u64) needs { Mac } {

@@ -13,6 +13,8 @@ pub linear struct EitherDecoder {
     /// The chip's, as long as it can do it.
     priv chip: Vec<Decoder>,
     priv kept: Kept,
+    /// Pictures stay where the chip has them, if it lets others see them there.
+    priv raw: bool,
     /// Those here. Only one is used.
     priv vp8: angiogram.vp8.Decoder,
     priv vp9: angiogram.vp9.Decoder,
@@ -39,13 +41,13 @@ struct Tones { curve: u32 = 2, matrix: u32 = 2, full: bool = false }
 priv const ZERO: i64 = 1 << 62
 
 /// Decodes VP8, VP9 or AV1. `curve` and `matrix` are what the file says of its brightness and colours, in the numbers of H.273: 2 means that
-/// it doesn't say. With `chip: false`, no chip is looked for. It fails for all other kinds, which are for `open_decoder`.
-pub fn open_either(codec: Codec, curve: u32 = 2, matrix: u32 = 2, chip: bool = true) -> EitherDecoder needs { Chip } fails { Error } {
+/// it doesn't say. With `chip: false`, no chip is looked for. With `raw`, pictures can be taken with `take_raw`. It fails for all other kinds, which are for `open_decoder`.
+pub fn open_either(codec: Codec, curve: u32 = 2, matrix: u32 = 2, chip: bool = true, raw: bool = false) -> EitherDecoder needs { Chip } fails { Error } {
     if !is_free(codec) { fail Error { what: "`open_either` is for VP8, VP9 and AV1. `open_decoder` does the others" } }
     let found = Vec.new_linear<Decoder>()
-    if chip { try { found.push_linear(begin_decoder(codec, true, false, true)?) } catch { Error { .. } => () } }
+    if chip { try { found.push_linear(begin_decoder(codec, true, false, true, raw)?) } catch { Error { .. } => () } }
     EitherDecoder {
-        codec, chip: move found, kept: Kept {}, vp8: angiogram.vp8.decoder(), vp9: angiogram.vp9.decoder(curve), av1: angiogram.av1.decoder(curve, matrix),
+        codec, chip: move found, kept: Kept {}, raw, vp8: angiogram.vp8.decoder(), vp9: angiogram.vp9.decoder(curve), av1: angiogram.av1.decoder(curve, matrix),
         waiting: true, ready: [], last: .None, worked: false, curve, matrix, said: Tones { curve, matrix }, shades: angiogram.h265.shades(), room: angiogram.h264.Picture {},
     }
 }
@@ -82,6 +84,8 @@ priv fn EitherDecoder.tones(d: EitherDecoder, data: [u8]) -> Tones {
 
 priv fn EitherDecoder.take_from_chip(mut d: EitherDecoder) needs { Chip, std.tasks.Tasks } {
     loop {
+        // These wait for `take_raw`.
+        if d.raw && d.chip[0].has_raw() { break }
         let got: Option<Picture> = try { d.chip[0].take()? } catch { Error { .. } => .None }
         let .Some(p) = got else { break }
         let at = p.at
@@ -189,7 +193,22 @@ priv fn EitherDecoder.give_new(mut d: EitherDecoder, at: i64) {
     d.give(at)
 }
 
+/// With `raw`: the next picture where the chip has it, without copying it, or `None` if it isn't there yet. So far, that's AV1 with a Mac's chip.
+/// It fails for all others, and those are still there to `take`. Take them all after each `push`: with 64 waiting, the decoder here takes over.
+///
+/// `light` says whether it's HDR, which nobody brought down here, and `deep` whether it has 10 bits. What the file said of its colours isn't used.
+pub fn EitherDecoder.take_raw(mut d: EitherDecoder) -> Option<RawPicture> needs { Chip } fails { Error } {
+    if !d.ready.is_empty() { fail Error { what: "this picture is only here as a copy" } }
+    if d.chip.is_empty() || !d.raw { return .None }
+    let .Some(p) = d.chip[0].take_raw()? else { return .None }
+    d.worked = true
+    d.last = .Some(p.at)
+    d.kept.forget(p.at)
+    .Some(move p)
+}
+
 /// The next picture, as `Nv12`, or `None` if it isn't there yet. They come in the order they're shown. Take them all after each `push`.
+/// With `raw`, it only gives those that `take_raw` can't.
 pub fn EitherDecoder.take(mut d: EitherDecoder) -> Option<Picture> { if d.ready.is_empty() { .None } else { try { .Some(d.ready.remove(0)?) } catch { std.NotFound {} => .None } } }
 
 /// No more will be pushed. All that's left can be taken after it.

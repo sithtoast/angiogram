@@ -25,6 +25,16 @@ pub shareable extern service Mac {
     priv fn accepts(s: u64, format: u64) -> u8 = "VTDecompressionSessionCanAcceptFormatDescription"
     @target(os: "macos")
     priv fn end_decoder(s: u64) = "VTDecompressionSessionInvalidate"
+    // macOS's names for colours by their numbers in H.273, which aren't released, or 0 if there's none or it isn't said.
+    @target(os: "macos")
+    priv fn dots_name(n: i32) -> u64 = "CVColorPrimariesGetStringForIntegerCodePoint"
+    @target(os: "macos")
+    priv fn curve_name(n: i32) -> u64 = "CVTransferFunctionGetStringForIntegerCodePoint"
+    @target(os: "macos")
+    priv fn matrix_name(n: i32) -> u64 = "CVYCbCrMatrixGetStringForIntegerCodePoint"
+    /// Whether the video chip has a decoder for this kind.
+    @target(os: "macos")
+    priv fn has_decoder(codec: u32) -> u8 = "VTIsHardwareDecodeSupported"
     @target(os: "macos")
     priv fn get_property(s: u64, key: u64, alloc: u64, mut out: u64) -> i32 = "VTSessionCopyProperty"
     @target(os: "macos")
@@ -140,8 +150,9 @@ priv fn mac_text(s: std.ffi.CStr) -> u64 needs { Mac } {
     Mac.text(0, s, 134217984)
 }
 
-/// Asks for pictures as `Nv12` with the brightness from 16 to 235, whatever the decoder makes by itself, or the same with 10 bits. It has to be released.
-priv fn picture_wish(deep: bool) -> u64 needs { Mac } {
+/// Asks for pictures as `Nv12` with the brightness from 16 to 235, whatever the decoder makes by itself, or the same with 10 bits.
+/// With `full`, the brightness goes from 0 to 255 instead. It has to be released.
+priv fn picture_wish(deep: bool, full: bool) -> u64 needs { Mac } {
     if !(std.os.target() is .MacOs) { return 0 }
     let (keys, values) = (Mac.find(-2, c"kCFTypeDictionaryKeyCallBacks"), Mac.find(-2, c"kCFTypeDictionaryValueCallBacks"))
     let t = Mac.table(0, 3, keys, values)
@@ -155,8 +166,8 @@ priv fn picture_wish(deep: bool) -> u64 needs { Mac } {
     Mac.release(shared)
     Mac.release(usual)
     let key = mac_text(c"PixelFormatType")
-    // 'x420' or '420v'. 4 is a signed number of 64 bits.
-    let kind: i64 = if deep { 2016686640 } else { 875704438 }
+    // 'xf20', 'x420', '420f' or '420v'. 4 is a signed number of 64 bits.
+    let kind: i64 = if deep { if full { 2019963440 } else { 2016686640 } } else if full { 875704422 } else { 875704438 }
     let value = Mac.number(0, 4, mut kind)
     Mac.table_set(t, key, value)
     Mac.release(key)
@@ -183,6 +194,40 @@ priv fn processor_wish() -> u64 needs { Mac } {
     Mac.table_set(t, key, mac_truth(false))
     Mac.release(key)
     t
+}
+
+/// 'av01', macOS's name for AV1.
+priv const MAC_AV1: u32 = 1635135537
+
+/// Whether the Mac's chip decodes AV1. Those before the M3 don't.
+priv fn mac_has_av1() -> bool needs { Mac } {
+    if !(std.os.target() is .MacOs) { return false }
+    Mac.has_decoder(MAC_AV1) != 0
+}
+
+/// The format of AV1 with this header, or 0. It has to be released.
+priv fn av1_format(s: angiogram.av1.Header) -> u64 needs { Mac } {
+    if !(std.os.target() is .MacOs) { return 0 }
+    let (keys, values) = (Mac.find(-2, c"kCFTypeDictionaryKeyCallBacks"), Mac.find(-2, c"kCFTypeDictionaryValueCallBacks"))
+    let (more, atoms) = (Mac.table(0, 5, keys, values), Mac.table(0, 1, keys, values))
+    let (name, place) = (mac_text(c"av1C"), mac_text(c"SampleDescriptionExtensionAtoms"))
+    let data = Mac.data(0, s.record, s.record.len().to_i64())
+    Mac.table_set(atoms, name, data)
+    Mac.table_set(more, place, atoms)
+    // Without these, macOS guesses the colours by the size of the picture, and says so to whoever shows it.
+    let told: [(u64, u64); 3] = [
+        (mac_text(c"CVImageBufferColorPrimaries"), Mac.dots_name(s.tone[0].to_i32())),
+        (mac_text(c"CVImageBufferTransferFunction"), Mac.curve_name(s.tone[1].to_i32())),
+        (mac_text(c"CVImageBufferYCbCrMatrix"), Mac.matrix_name(s.tone[2].to_i32())),
+    ]
+    for (key, value) in told { if value != 0 { Mac.table_set(more, key, value) }; Mac.release(key) }
+    let range = mac_text(c"FullRangeVideo")
+    Mac.table_set(more, range, mac_truth(s.full))
+    Mac.release(range)
+    let made: u64 = 0
+    let went = Mac.format(0, MAC_AV1, s.w.to_i32(), s.h.to_i32(), more, mut made)
+    for o in [more, atoms, name, place, data] { Mac.release(o) }
+    if went != 0 { 0 } else { made }
 }
 
 /// How wide and how high a dot of this format is, next to each other.

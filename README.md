@@ -10,7 +10,8 @@ Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and enc
 | Decoding MPEG-2 | macOS's own decoder | The chip | Not possible |
 | Decoding MPEG-4 (Xvid, DivX) | The decoder here | The chip, or the decoder here | The decoder here |
 | Decoding VC-1 (Blu-ray, HD DVD) | The decoder here | The chip, or the decoder here | The decoder here |
-| Decoding VP8, VP9 and AV1 | [The decoder here](#vp8-vp9-and-av1) | The chip, or the decoder here | The decoder here |
+| Decoding AV1 | [The chip](#vp8-vp9-and-av1) from the M3 on, or the decoder here | The chip, or the decoder here | The decoder here |
+| Decoding VP8 and VP9 | [The decoder here](#vp8-vp9-and-av1) | The chip, or the decoder here | The decoder here |
 | Deinterlacing | Here | Here | Here |
 | Encoding H.264 and HEVC | The chip | The chip | Not possible |
 | Encoding AV1 | Not possible | The chip | Not possible |
@@ -28,6 +29,8 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 | Decoding MPEG-4, VC-1 and VP9 | Not yet, only with the made-up driver |
 | Decoding VP8 | Not yet. By NVIDIA's list, a P2000 can't |
 | Decoding AV1 (RTX 30 and newer), and encoding it (RTX 40 and newer) | Not yet |
+
+A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
 
 For Windows it isn't meant yet.
 
@@ -95,7 +98,7 @@ while d.take()? is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
 - The size can change on the way. Look at each picture's `width` and `height`.
 - `dot_w` and `dot_h` say how wide and high a dot is. Older channels often have dots that aren't square.
 - HEVC can come with all its 10 bits: `open_decoder(.Hevc, deep: true)`. Pictures are then `P010`: like `Nv12`, but each number has two bytes, with the 10 bits at the upper end. Without `deep`, 10 bits become 8.
-- `light` says whether HEVC is HDR (`Pq` or `Hlg`). The numbers stay as they are in the video: bringing HDR down to a common screen is up to you.
+- `light` says whether HEVC, or AV1 with a Mac's chip, is HDR (`Pq` or `Hlg`). The numbers stay as they are in the video: bringing HDR down to a common screen is up to you.
 - `take_raw` gives a picture where its maker has it, without copying it. `place` says what that is: so far only a `CVPixelBuffer` on a Mac, for showing it with Metal or Core Image. There can be other kinds later, so end a `match` over it with `_`. Close it soon. Pictures from NVIDIA's chip and from the decoders here only come as copies, so it fails for them, and `take` still gives them.
 - If the chip can't do some H.264, MPEG-4 or VC-1, or stops doing it on the way, the decoder here goes on from the last keyframe. No picture is missing or comes twice, and `uses_chip` says who does it.
 - When the times jump back, as when a source begins again, it goes on at the next keyframe. `restart` does that too, but drops what wasn't taken.
@@ -167,6 +170,8 @@ while d.take() is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
 
 - Push the packets as MKV, WebM and MP4 have them, in the order they're decoded. Times can be in any unit. Pictures come in the order they're shown.
 - `open_either(.Av1, curve, matrix)` takes what the file says of its brightness and colours, in the numbers of H.273. 2 means that it doesn't say. HDR, wide colours and more than 8 bits are brought down to what a common screen shows, in the same way with a chip and without.
+- `open_either(.Av1, raw: true)` has `take_raw`, as above, for a Mac whose chip does AV1. Those pictures stay as the video has them: `deep` says whether that's 10 bits, and `light` whether it's HDR. The `CVPixelBuffer` says what its colours are. Where the decoder here does the work, `take_raw` fails, and `take` gives the picture. So ask for both after each `push`.
+- A Mac's chip leaves out pictures from damage to the next keyframe, and goes on there. It doesn't do pictures below 64 by 64, which are decoded here.
 - If the chip can't do this size or number of bits, or stops on the way, the decoder here goes on, and nobody has to notice. `uses_chip` says who does it. For that, it remembers what was pushed since the last keyframe, up to 128 MB.
 - It begins with the first keyframe. `restart` begins anew somewhere else.
 - `open_either(.Vp9, chip: false)` leaves the chip out of it.

@@ -1,0 +1,198 @@
+/// AV1 with a video chip: the same pictures have to come of it as without one. Where the chip can't do it, as on a Mac before the
+/// M3, or where a picture is too small for it, the decoder here has to go on.
+namespace angiogram.av1
+
+/// Written by a program: six pictures of 98 by 66 that SVT-AV1 made. The first and the fourth are keyframes.
+priv fn plain_clip() -> Vec<Vec<u8>> {
+    [
+        b"\x12\x00\x0a\x0b\x02\x00\x00\x05\x59\xb0\xc1\x1a\xbe\x60\x10\x32\x57\x10\x00\x8f\x20\x82\x49\x10\x40\x4f\xbc\x02\x97\xbf\x33\xf0\x24\xf2\xc5\x15\xfc\xf5\x12\x93\xc8\x0a\xf3\x82\xa8\xcb\x03\xdf\xcf\x42\x0e\xb8\x34\xff\x4e\x99\xe3\xa2\x86\xf4\x6c\x42\xed\xb7\x94\x33\xa9\xfa\x2e\xd1\x52\x23\xee\x14\x26\x78\x63\x39\xc9\x63\x0d\x53\x3a\xd4\xd9\x4b\x98\x75\x36\x90\xcd\x1c\x7d\x88\xba\x26\xac\xe1\x77\x4d\x85\x77\x96\x6a".to_vec(),
+        b"\x12\x00\x32\x24\x28\x02\x00\x40\x00\x00\x1d\x31\xc0\x45\x12\x08\x0c\x0b\xc0\x30\x00\x16\x90\xc1\xf6\xfe\x9f\x58\x0f\xa2\xb1\x74\x28\xbb\x86\xe8\xca\xc1\xf4\x2a\x32\x19\x30\x02\x00\x00\x00\x49\x3a\x64\x00\x00\x01\x90\x00\x03\x00\x00\x19\xb5\xb2\xfc\xf5\x6a\x33\xb3\x50".to_vec(),
+        b"\x12\x00\x1a\x01\x98".to_vec(),
+        b"\x12\x00\x0a\x0b\x02\x00\x00\x05\x59\xb0\xc1\x1a\xbe\x60\x10\x32\x68\x10\x0c\x8f\x60\x82\x49\x10\x40\x4f\x3c\x02\x97\xb6\x96\xde\x26\x86\x1c\xa4\x4b\xf4\xed\x0d\x69\xca\x95\x56\x26\x8a\x0f\xbc\x86\x5b\x6b\x54\xf3\x44\x55\x72\x2c\xcf\x75\xf5\xc5\x17\x07\x4b\x82\xa1\xe2\x9a\xc5\xbc\xbb\x13\xe3\xa9\x86\x2e\x0a\xdc\x91\x93\xfe\x16\x62\xc0\xb3\x32\x08\xfd\x74\xbb\x0e\x4d\x40\x8a\xf2\xe4\x2b\x22\x4e\xed\xa2\x6a\xc9\x81\x94\xee\x95\x6f\x3a\xc5\x43\xe4\xad\xb7\x72\x16\xfb\xe9\xe5\x8b\x50".to_vec(),
+        b"\x12\x00\x32\x25\x28\x05\x00\x40\x00\x00\x1d\x31\x40\x41\x02\x08\x0c\x0b\xc0\x30\x00\x16\x9a\x73\x57\x41\x41\x90\xca\x6e\x0f\xc4\xf8\x09\xba\xa6\xa5\x0f\x95\xfe\x60\x32\x12\x30\x08\x00\x00\x00\x49\x3a\x64\x00\x00\x01\x8f\x80\x03\x00\x00\x9a\xe9".to_vec(),
+        b"\x12\x00\x1a\x01\x98".to_vec(),
+    ]
+}
+
+/// Written by a program: three pictures of 97 by 66 with 10 bits, which say that they're HDR.
+priv fn hdr_clip() -> Vec<Vec<u8>> {
+    [
+        b"\x12\x00\x0a\x0e\x02\x00\x00\x05\x59\xb0\x41\x1a\xbe\x74\x24\x40\x24\x10\x32\x55\x10\x00\x8f\x00\x83\x0c\x18\x60\x40\xbc\x02\x97\xc5\xf1\xd3\x45\xf8\x7e\xae\x48\x7e\xfb\x29\xb9\xab\xca\xb6\x9f\x34\x88\xec\xc1\x80\xb3\x52\x65\x52\x5f\x8c\x11\x69\x57\xeb\xb4\xbc\xb1\x2f\x15\x53\x70\xf0\x63\x5d\xa6\xd1\xc4\x7c\xe2\xed\xb6\x66\x79\xf8\x29\x23\x03\x55\x3b\x6e\xa6\xd7\xd7\xc7\xb2\x0d\xe6\x77\x55\x0a\xfe\xec\x4e\xe4\xc2\x20".to_vec(),
+        b"\x12\x00\x32\x1f\x28\x02\x00\x40\x00\x00\x1d\x31\x80\xd3\x46\x9a\x0c\x0b\xc0\x30\x00\x18\xf1\x72\x41\x67\xd0\x66\x2f\xda\x8e\x66\x3e\x66\x40\x32\x16\x30\x02\x00\x00\x00\x49\x3a\x64\x00\x00\x01\x81\x00\x03\x00\x00\x93\xe3\x26\x87\x1d\xa0".to_vec(),
+        b"\x12\x00\x1a\x01\x98".to_vec(),
+    ]
+}
+
+/// Whether the video chip here decodes AV1.
+priv fn chip_can() -> bool needs { angiogram.Chip } { try { angiogram.find_chip()?.decodes.contains(.Av1) } catch { angiogram.Error { .. } => false } }
+
+/// Pushes the packets from `first` on, and takes every picture as soon as it's there.
+priv fn push_clip(mut d: angiogram.EitherDecoder, clip: Vec<Vec<u8>>, first: i64) -> Vec<angiogram.Picture> needs { angiogram.Chip, std.tasks.Tasks } {
+    let out: Vec<angiogram.Picture> = []
+    for i in 0..clip.len() {
+        d.push(clip[i], first + i.to_i64() * 3000)
+        while d.take() is .Some(p) { out.push(p) }
+    }
+    d.finish()
+    while d.take() is .Some(p) { out.push(p) }
+    out
+}
+
+/// Whether both have the same pictures, down to the last dot.
+priv fn are_same(a: Vec<angiogram.Picture>, b: Vec<angiogram.Picture>) -> bool {
+    if a.len() != b.len() || a.is_empty() { return false }
+    for i in 0..a.len() {
+        if a[i].width != b[i].width || a[i].height != b[i].height || a[i].at != b[i].at || a[i].pixels.len() != b[i].pixels.len() { return false }
+        for k in 0..a[i].pixels.len() { if a[i].pixels.byte(k) != b[i].pixels.byte(k) { return false } }
+    }
+    true
+}
+
+/// Decodes a clip with the chip and without it, and says whether the chip did it.
+priv fn compare(clip: Vec<Vec<u8>>, w: u64, h: u64) -> bool needs { angiogram.Chip, std.tasks.Tasks } fails { angiogram.Error } {
+    let d = angiogram.open_either(.Av1)?
+    defer d.close()
+    let own = angiogram.open_either(.Av1, 2, 2, false)?
+    defer own.close()
+    let there = push_clip(mut d, clip, 0)
+    let here = push_clip(mut own, clip, 0)
+    assert are_same(there, here) && there.len() == clip.len() && there[0].width == w && there[0].height == h && !own.uses_chip()
+    d.uses_chip()
+}
+
+test "the chip gives the same pictures as the decoder here" {
+    provide { angiogram.Chip, std.tasks.PoolTasks } {
+        assert compare(plain_clip(), 98, 66)? == chip_can()
+        // With 10 bits and HDR, which is brought down to 8 bits here.
+        assert compare(hdr_clip(), 97, 66)? == chip_can()
+    }
+}
+
+test "what's too small for the chip is decoded here, and nobody has to notice" {
+    provide { angiogram.Chip, std.tasks.PoolTasks } {
+        // A Mac's chip wants 64 by 64 at least. Others can have other limits.
+        let used = compare(given(), 33, 15)?
+        assert !used || !(std.os.target() is .MacOs)
+    }
+}
+
+test "the chip goes on where the size changes, and after a change to what it can't do" {
+    provide { angiogram.Chip, std.tasks.PoolTasks } {
+        let d = angiogram.open_either(.Av1)?
+        defer d.close()
+        let own = angiogram.open_either(.Av1, 2, 2, false)?
+        defer own.close()
+        let clip: Vec<Vec<u8>> = []
+        for part in [plain_clip(), hdr_clip(), plain_clip(), given(), plain_clip()] { for p in part { clip.push(p.clone()) } }
+        let there = push_clip(mut d, clip, 0)
+        assert are_same(there, push_clip(mut own, clip, 0)) && there.len() == 27
+    }
+}
+
+test "pictures can stay where the chip has them, and come as copies if it can't do it" {
+    provide { angiogram.Chip, std.tasks.PoolTasks } {
+        let mac = chip_can() && std.os.target() is .MacOs
+        for chip in [true, false] {
+            for (clip, w, deep) in [(plain_clip(), 98u64, false), (hdr_clip(), 97, true)] {
+                let d = angiogram.open_either(.Av1, 2, 2, chip, true)?
+                defer d.close()
+                let (raw, copies): (u64, u64) = (0, 0)
+                for i in 0..clip.len() {
+                    d.push(clip[i], i.to_i64() * 3000)
+                    let refused = false
+                    try {
+                        while d.take_raw()? is .Some(r) {
+                            assert r.place != .PixelBuffer(0) && r.width == w && r.height == 66 && r.at == i.to_i64() * 3000
+                            assert r.deep == deep && r.light == (if deep { angiogram.Light.Pq } else { angiogram.Light.Plain })
+                            raw += 1
+                            r.close()
+                        }
+                    } catch { angiogram.Error { .. } => refused = true }
+                    let before = copies
+                    while d.take() is .Some(_) { copies += 1 }
+                    assert refused == (copies > before)
+                }
+                d.finish()
+                while d.take() is .Some(_) { copies += 1 }
+                if chip && mac { assert raw == clip.len() && copies == 0 && d.uses_chip() } else { assert raw == 0 && copies == clip.len() }
+            }
+        }
+    }
+}
+
+test "`open_decoder` has AV1 with a chip only, and with 10 bits if asked" {
+    provide { angiogram.Chip } {
+        let refused = try { angiogram.open_decoder(.Av1, false)?.close(); false } catch { angiogram.Error { .. } => true }
+        assert refused
+        if !chip_can() { return }
+        for deep in [false, true] {
+            let d = angiogram.open_decoder(.Av1, true, deep)?
+            defer d.close()
+            let count: u64 = 0
+            for p in hdr_clip() {
+                d.push(p, count.to_i64() * 3000, count.to_i64() * 3000)?
+                while d.take()? is .Some(q) {
+                    count += 1
+                    assert q.deep == deep && q.width == 97 && q.pixels.len() == (97 * 66 + 98 * 33) * (if deep { 2 } else { 1 })
+                }
+            }
+            d.finish()
+            while d.take()? is .Some(_) { count += 1 }
+            assert count == 3 && d.uses_chip() && d.damaged() == 0
+        }
+    }
+}
+
+test "damage only leaves out pictures up to the next keyframe, with a chip too" {
+    provide { angiogram.Chip, std.tasks.PoolTasks } {
+        let own = angiogram.open_either(.Av1, 2, 2, false)?
+        defer own.close()
+        let want = push_clip(mut own, plain_clip(), 900000)
+        let d = angiogram.open_either(.Av1)?
+        defer d.close()
+        let all = plain_clip()
+        for k in 0..120u64 {
+            let p: Vec<u8> = all[k % all.len()].clone()
+            let at: u64 = k * 7919 % p.len()
+            p[at] = p[at] ^ (1u8 << (k % 8).to_u8())
+            d.push(p, k.to_i64() * 3000)
+            while d.take() is .Some(_) { }
+        }
+        d.restart()
+        assert are_same(push_clip(mut d, all, 900000), want)
+    }
+}
+
+test "one damaged picture doesn't make the chip stop for good" {
+    provide { angiogram.Chip, std.tasks.PoolTasks } {
+        let own = angiogram.open_either(.Av1, 2, 2, false)?
+        defer own.close()
+        let want = push_clip(mut own, plain_clip(), 0)
+        let d = angiogram.open_either(.Av1)?
+        defer d.close()
+        let clip = plain_clip()
+        for i in 4..clip[1].len() { clip[1][i] = 85 }
+        let got = push_clip(mut d, clip, 0)
+        assert got.len() >= 4 && d.uses_chip() == chip_can()
+        // The first one, and all from the second keyframe on.
+        for w in want { if w.at == 0 || w.at >= 9000 {
+            let found = false
+            for g in got { if g.at == w.at { found = true; for k in 0..w.pixels.len() { assert g.pixels.byte(k) == w.pixels.byte(k) } } }
+            assert found
+        } }
+    }
+}
+
+test "what a chip is told of the pictures" {
+    let first: Vec<u8> = given()[0].clone()
+    let h = header(first) ?? { assert false; return }
+    // The version, the profile and level, and colour at half the width and height with 8 bits. Then the header follows as it was.
+    assert h.record[0] == 0x81 && h.record[1] == 0 && h.record[2] & 0xfc == 0x0c && h.record[3] == 0 && h.deep == 8
+    assert std.bytes.cmp(h.record[4..], h.piece) == .Equal && std.bytes.cmp(h.piece, first[2..14]) == .Equal
+    // Only the mark at the front goes.
+    assert std.bytes.cmp(as_sample(first), first[2..]) == .Equal
+    // A piece that doesn't say how long it is gets that.
+    assert as_sample([0x18, 0xa8]) == [0x1a, 1, 0xa8]
+    assert header(given()[1]).is_none() && as_sample([]).is_empty()
+    assert (header(hdr_clip()[0]) ?? { assert false; return }).deep == 10
+}
