@@ -14,6 +14,7 @@ priv struct Ask {
     about: Vec<u8> = [],
     spots: Vec<(u64, i32)> = [],
     scales: Vec<u8> = [],
+    more: Vec<i32> = [],
     film: Film = Film {},
     fresh: bool = false,
     // The slice.
@@ -66,7 +67,7 @@ fn Headers.steps(mut r: Headers, p: [u8]) -> (Vec<angiogram.VaStep>, u64) {
         let keeps: Vec<i32> = a.known.clone()
         for i in lost(a, keeps) { keeps.push(i) }
         out.push(angiogram.VaStep {
-            about: a.about, spots: a.spots, scales: a.scales, parts: [angiogram.VaPart { about: a.slice, spots: a.slice_spots, from, to }], id: a.id, keeps, first: a.fresh, shown: true,
+            about: a.about, spots: a.spots, scales: a.scales, more: a.more, parts: [angiogram.VaPart { about: a.slice, spots: a.slice_spots, from, to }], id: a.id, keeps, first: a.fresh, shown: true,
             x: f.cut[0], y: f.cut[2], w: f.across * 16 - f.cut[0] - f.cut[1], h: f.down * 16 - f.cut[2] - f.cut[3], most: [f.across * 16, f.down * 16],
             dot: [f.wide.to_u64(), f.high.to_u64()], good: f.whole && !f.grey,
         })
@@ -157,6 +158,8 @@ priv fn ask(mut d: Decoder, h: Head, b: Bits, size: u64) {
         // Nothing from before is needed after a keyframe, and there's nothing where it all begins.
         a.fresh = h.key || a.known.is_empty()
         a.film = f.clone()
+        // How many pictures a slice can be made from, each way, if it doesn't say.
+        a.more = [y.refs[0].to_i32(), y.refs[1].to_i32()]
     }
 
     let s: Vec<u8> = Vec.filled(3128, 0)

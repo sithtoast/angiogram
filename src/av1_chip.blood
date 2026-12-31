@@ -157,7 +157,7 @@ priv fn step_for(g: Reading) -> angiogram.VaStep {
         angiogram.set16(mut pieces, i * 40 + 18, all - 1)
     }
     angiogram.VaStep {
-        about: move d, pieces: move pieces, count: all, from, to: g.parts[all - 1][1], first: h.key && h.shown, renews: h.renews, shown: h.shown, grain: n.on, grains: s.grain,
+        about: move d, more: [if s.fields { 1 } else { 0 }, if s.restores { 1 } else { 0 }], pieces: move pieces, count: all, from, to: g.parts[all - 1][1], first: h.key && h.shown, renews: h.renews, shown: h.shown, grain: n.on, grains: s.grain,
         w: k.w, h: k.h, most: [std.num.max(s.size[0], k.w), std.num.max(s.size[1], k.h)], deep: k.deep.to_u64(),
         good: k.half == [1, 1] && !k.gray && k.deep < 12 && all <= 256,
     }

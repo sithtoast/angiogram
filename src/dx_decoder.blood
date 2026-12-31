@@ -1,0 +1,360 @@
+/// Decoding with a video chip on Windows, through Direct3D 11. It's one of the makers that `decoder.blood` can hand pictures to.
+///
+/// It works like `va_decoder.blood`, which does the same on Linux, and is told the same about each picture: what `av1_chip.blood`,
+/// `vp9_chip.blood`, `h264_chip.blood` and `h265_chip.blood` read. `dx_say.blood` puts it the way Windows wants it.
+namespace angiogram
+
+linear struct DxDecoder {
+    link: DxLink,
+    codec: Codec,
+    deep: bool,
+    /// Pictures stay as the chip gives them: with as many bits as they have, and perhaps a row or column too many.
+    as_is: bool,
+    /// The one of these for `codec` reads what pictures say.
+    av1: angiogram.av1.Headers,
+    vp9: angiogram.vp9.Headers,
+    h264: angiogram.h264.Headers,
+    h265: angiogram.h265.Headers,
+    // What the chip has at the moment, or 0: the decoder, its pictures, each for itself or all in one, and one picture that can be read from here.
+    work: u64,
+    pictures: Vec<u64>,
+    copy: u64,
+    /// How each of the pictures is written to, and how large what's in them is and where that begins.
+    views: Vec<u64>,
+    sizes: Vec<[u64; 4]>,
+    room: [u64; 2],
+    bits: u64,
+    grains: bool,
+    /// Which of them are in the eight places, for VP9 and AV1.
+    kept: [Option<u64>; 8],
+    /// For H.264 and HEVC: which number is in which of them.
+    held: Vec<(i32, u64)>,
+    dot: [u64; 2],
+    /// How many the chip was told about.
+    count: u64,
+    damaged: u64,
+    /// Whether nobody knows what's left in the chip from pictures that need others: from before this film, or since its last keyframe.
+    used: bool,
+    /// The memory of pictures that nobody needs any more.
+    spare: Vec<std.bytes.Bytes>,
+}
+
+/// What a card that can't do it is missing.
+priv fn dx_cannot(l: DxLink) -> Error needs { Dx } { Error { what: "the ${l.name()} can't decode this kind of video" } }
+
+/// With the card that's asked for, or the first that can do it if that's 0.
+priv fn dx_decoder(codec: Codec, deep: bool, as_is: bool, card: u64) -> DxDecoder needs { Dx } fails { Error } {
+    let why: Option<Error> = .None
+    for c in dx_cards()? {
+        if card != 0 && c.card != card { continue }
+        let l = try { dx_link(c.card)? } catch { Error { what, code } => { if why is .None { why = .Some(Error { what, code }) }; continue } }
+        if l.decodes(codec) {
+            return DxDecoder {
+                link: l, codec, deep, as_is, av1: angiogram.av1.headers(), vp9: angiogram.vp9.headers(), h264: angiogram.h264.headers(), h265: angiogram.h265.headers(),
+                work: 0, pictures: [], copy: 0, views: [], sizes: [], room: [0; 2], bits: 0, grains: false, kept: [.None; 8], held: [], dot: [1; 2], count: 0, damaged: 0, used: true, spare: [],
+            }
+        }
+        if why is .None { why = .Some(dx_cannot(l)) }
+        l.close()
+    }
+    if why is .Some(e) { fail e }
+    fail Error { what: if card != 0 { "there's no graphics card with the number $card" } else { "there's no graphics card here that decodes video" } }
+}
+
+fn DxDecoder.wrong(d: DxDecoder, what: str, code: i32) -> Error needs { Dx } { Error { what: "the ${d.link.name()} $what", code } }
+
+/// Has the chip do all that's in a packet, and adds what's to be shown. It fails if the chip can't do it, or can't go on.
+fn DxDecoder.decode(mut d: DxDecoder, data: [u8], at: i64, mut shown: Vec<Picture>) needs { Dx } fails { Error } {
+    let (steps, wrong) = match d.codec { .Av1 => d.av1.steps(data), .H264 => d.h264.steps(data), .Hevc => d.h265.steps(data), _ => d.vp9.steps(data) }
+    d.damaged += wrong
+    if steps.is_empty() && (d.codec == .H264 && d.h264.refuses() || d.codec == .Hevc && d.h265.refuses()) { fail dx_cannot(d.link) }
+    for s in steps {
+        if s.again is .Some(place) {
+            let .Some(n) = d.kept[place] else { fail Error { what: "a picture isn't there that's to be shown" } }
+            if s.anew { d.kept = [.Some(n); 8] }
+            if s.shown { shown.push(d.copy_out(n, at)?) }
+            continue
+        }
+        // Without the ones that it's made from, it can't be made either.
+        let made: Option<u64> = if s.parts.is_empty() { .Some(d.step(s, data)?) } else { d.step_in_slices(s, data)? }
+        let .Some(n) = made else { d.damaged += 1; continue }
+        if s.shown { shown.push(d.copy_out(n, at)?) }
+    }
+}
+
+/// Takes in headers that come without a picture.
+fn DxDecoder.header(mut d: DxDecoder, data: [u8]) {
+    match d.codec { .H264 => { let _ = d.h264.steps(data) }, .Hevc => { let _ = d.h265.steps(data) }, _ => () }
+}
+
+/// Has the chip decode one picture, and answers where it is.
+fn DxDecoder.step(mut d: DxDecoder, s: VaStep, data: [u8]) -> u64 needs { Dx } fails { Error } {
+    // Of 64 columns or rows, VA-API isn't told about the last.
+    if !s.good || d.codec == .Av1 && (s.about[416] > 63 || s.about[417] > 63) { fail dx_cannot(d.link) }
+    let fits = d.work != 0 && s.deep == d.bits && s.w <= d.room[0] && s.h <= d.room[1]
+    if s.first && !(fits && d.room == va_room(s.most)) { d.end_work(); d.set_up(s)? }
+    else if !fits { fail Error { what: "the ${d.link.name()} can't go on with another size here" } }
+    let into = d.free(.None)?
+    d.sizes[into] = [s.w, s.h, 0, 0]
+    let kept: [Option<(u64, u64, u64)>; 8] = [.None; 8]
+    if !s.first { for i in 0..8u64 { if d.kept[i] is .Some(n) { kept[i] = .Some((n, d.sizes[n][0], d.sizes[n][1])) } } }
+    d.count += 1
+    let all = data[s.from..s.to].to_vec()
+    let (about, list) = if d.codec == .Av1 { (dx_av1(s.about, s, d.count, into, kept), dx_tiles(s.pieces, s.count)) } else {
+        let one: Vec<u8> = Vec.filled(10, 0)
+        set32(mut one, 4, all.len())
+        (dx_vp9(s.about, s, d.count, into, kept), one)
+    }
+    while all.len() % 128 != 0 { all.push(0) }
+    d.hand_over(into, [(DX_CODED, move about), (DX_PIECES, move list), (DX_DATA, move all)], 0)?
+    for i in 0..8u64 { if s.renews >> i.to_u32() & 1 == 1 { d.kept[i] = .Some(into) } }
+    into
+}
+
+/// After damaged H.264, a Radeon makes wrong pictures after the next keyframe too, even in another film or another program, and says that all is well.
+/// That mostly ends with a picture that needs another one, if it's as large. So it's given some grey ones before a keyframe, which nobody sees.
+/// The last of those is a keyframe again: its driver would count the one before that among those of the film.
+/// With a single one that needs another, a picture was still wrong after 44 of 480 films that were damaged on purpose, and with ten after 2 of 640.
+fn DxDecoder.clean(mut d: DxDecoder) needs { Dx } {
+    let own = std.mem.replace(mut d.h264, angiogram.h264.headers())
+    // If this goes wrong, the film is no worse off than without it.
+    try {
+        for p in dx_grey(d.room[0] / 16, d.room[1] / 16) {
+            let (steps, _) = d.h264.steps(p)
+            // These don't need any before them.
+            for s in steps { d.used = false; let _ = d.step_in_slices(s, p)? }
+        }
+    } catch { Error { .. } => () }
+    d.h264 = own
+    d.held.clear()
+    d.used = false
+}
+
+/// The same for H.264 and HEVC. There's nothing if a picture is missing that it's made from.
+fn DxDecoder.step_in_slices(mut d: DxDecoder, s: VaStep, data: [u8]) -> Option<u64> needs { Dx } fails { Error } {
+    // Slices in HEVC may have up to two bits that nobody uses yet. A Radeon misreads those that have more, without a word.
+    if !s.good || d.codec == .Hevc && s.about[567] > 2 { fail dx_cannot(d.link) }
+    let fits = d.work != 0 && s.deep == d.bits && s.most == d.room
+    if !fits { if !s.first { fail Error { what: "the ${d.link.name()} can't go on with another size here" } }; d.end_work(); d.set_up(s)? }
+    if s.first { d.held.clear() } else { d.held.retain({ h => s.keeps.contains(h.0) }) }
+    if s.first && d.used && d.codec == .H264 && d.link.maker == DX_AMD { d.clean() }
+    if !s.first { d.used = true }
+    let into = d.free(.None)?
+    // Where a film doesn't begin with a keyframe but becomes whole bit by bit, some pictures never were there. Empty ones stand in.
+    for (_, which) in s.spots {
+        let there = which == s.id
+        for h in d.held { if h.0 == which { there = true } }
+        if there { continue }
+        d.damaged += 1
+        let n = d.free(.Some(into))?
+        d.held.push((which, n))
+    }
+    let about = s.about.clone()
+    for (at, which) in s.spots {
+        let found: Option<u64> = if which == s.id { .Some(into) } else { .None }
+        for h in d.held { if h.0 == which && which != s.id { found = .Some(h.1) } }
+        let .Some(n) = found else { return .None }
+        set32(mut about, at, n)
+    }
+    d.count += 1
+    let (list, all) = dx_slices(s.parts, data)
+    let notes: Vec<(u64, Vec<u8>)> = []
+    if d.codec == .H264 {
+        notes.push((DX_CODED, dx_h264(about, s, d.count)))
+        notes.push((DX_SCALES, dx_h264_scales(s.scales)))
+    } else {
+        notes.push((DX_CODED, dx_hevc(about, s, d.count)))
+        // They're only told if they aren't all the same.
+        if !s.scales.is_empty() { notes.push((DX_SCALES, dx_hevc_scales(s.scales))) }
+    }
+    notes.push((DX_PIECES, move list))
+    notes.push((DX_DATA, move all))
+    d.sizes[into] = [s.w, s.h, s.x, s.y]
+    d.dot = [std.num.max(s.dot[0], 1), std.num.max(s.dot[1], 1)]
+    d.hand_over(into, notes, if d.codec == .H264 { d.room[0] / 16 * (d.room[1] / 16) } else { 0 })?
+    d.held.push((s.id, into))
+    .Some(into)
+}
+
+/// Has the chip make a picture. Each of the `notes` is what it's told, and which kind of note that is.
+fn DxDecoder.hand_over(mut d: DxDecoder, into: u64, notes: Vec<(u64, Vec<u8>)>, squares: u64) needs { Dx } fails { Error } {
+    if !(std.os.target() is .Windows) { return }
+    let l = d.link
+    let code = dx_call(l.video_context, DX_BEGIN, d.work, d.views[into])
+    // It can be busy with the ones before.
+    let tries: u64 = 0
+    while code == DX_BUSY && tries < 500 { Dx.pause(2); tries += 1; code = dx_call(l.video_context, DX_BEGIN, d.work, d.views[into]) }
+    if code < 0 { fail d.wrong("didn't begin a picture", code) }
+    let list: Vec<u8> = Vec.filled(notes.len() * 72, 0)
+    for i in 0..notes.len() {
+        let (kind, one) = notes[i]
+        code = dx_call(l.video_context, DX_OPEN_NOTE, d.work, kind, l.room, l.room + 8)
+        if code < 0 { break }
+        let (size, to) = (get32(dx_bytes(l.room, 4), 0).to_u64(), dx_number(l.room + 8))
+        if size >= one.len() { dx_put(to, one) } else { code = DX_TOO_LARGE }
+        let shut = dx_call(l.video_context, DX_SHUT_NOTE, d.work, kind)
+        if code >= 0 { code = shut }
+        if code < 0 { break }
+        set32(mut list, i * 72, kind)
+        set32(mut list, i * 72 + 12, one.len())
+        if kind == DX_PIECES || kind == DX_DATA { set32(mut list, i * 72 + 20, squares) }
+    }
+    if code >= 0 {
+        dx_put(l.room + 64, list)
+        code = dx_call(l.video_context, DX_HAND_OVER, d.work, notes.len(), l.room + 64)
+    }
+    // It has to end, even if it went wrong.
+    let ended = dx_call(l.video_context, DX_END, d.work)
+    if code >= 0 { code = ended }
+    if code < 0 { fail d.wrong("refused a picture", code) }
+}
+
+/// "The data isn't available yet", and "not enough room".
+priv const DX_BUSY: i32 = -2147483638
+priv const DX_TOO_LARGE: i32 = -2147024774
+
+/// One of the pictures that nothing needs any more, and that isn't `other`.
+fn DxDecoder.free(d: DxDecoder, other: Option<u64>) -> u64 fails { Error } {
+    for n in 0..d.views.len() {
+        let used = other == .Some(n)
+        for i in 0..8u64 { if d.kept[i] == .Some(n) { used = true } }
+        for h in d.held { if h.1 == n { used = true } }
+        if !used { return n }
+    }
+    fail Error { what: "the video chip has no room for another picture" }
+}
+
+/// Has the chip get ready for pictures like this one.
+fn DxDecoder.set_up(mut d: DxDecoder, s: VaStep) needs { Dx } fails { Error } {
+    let l = d.link
+    let deep = s.deep > 8
+    if !l.decodes(d.codec, deep) { fail dx_cannot(l) }
+    // A Radeon takes smaller ones, and makes other pictures of them without a word. An Intel chip doesn't take them for HEVC.
+    if !s.parts.is_empty() && (s.most[0] < 64 || s.most[1] < 32) { fail Error { what: "the ${l.name()} can't decode pictures of ${s.most[0]} by ${s.most[1]}" } }
+    let form = if deep { DX_DEEP } else { DX_FLAT }
+    // For H.264 and HEVC, it's up to 16 that are kept and a new one, exactly as large as they say. For the others, eight and a new one.
+    let sliced = !s.parts.is_empty()
+    let count: u64 = if sliced { 17 } else { 9 }
+    let room = if sliced { s.most } else { va_room(s.most) }
+    // `D3D11_VIDEO_DECODER_DESC`: the kind, the size, and how the pictures are stored.
+    let id = dx_kind(d.codec, deep) ?? [0; 2]
+    dx_put_id(l.room, id)
+    dx_put_all(l.room + 16, [room[0], room[1], form])
+    let code = dx_call(l.video, DX_WAY_COUNT, l.room, l.room + 64)
+    let ways = get32(dx_bytes(l.room + 64, 4), 0).to_u64()
+    if code < 0 || ways == 0 { fail Error { what: "the ${l.name()} can't decode pictures of ${s.most[0]} by ${s.most[1]}", code } }
+    // The way that's only told where slices are, and finds out the rest: for H.264 that's called 2, and for all others 1.
+    let raw: u32 = if d.codec == .H264 { 2 } else { 1 }
+    let found = false
+    let apart = false
+    for i in 0..ways {
+        if dx_call(l.video, DX_WAY, l.room, i, l.room + 64) < 0 { continue }
+        let way = dx_bytes(l.room + 64, 100)
+        if get32(way, 48) == raw && get64(way, 0) == DX_PLAIN_ID[0] && get64(way, 8) == DX_PLAIN_ID[1] {
+            found = true
+            // Its driver says whether it would rather have each picture for itself.
+            apart = get16(way, 98) & 0x4000 != 0
+            break
+        }
+    }
+    if !found { fail dx_cannot(l) }
+    code = dx_call(l.video, DX_NEW_WORK, l.room, l.room + 64, l.room + 256)
+    if code < 0 { fail d.wrong("didn't begin to decode", code) }
+    d.work = dx_number(l.room + 256)
+    // `D3D11_TEXTURE2D_DESC`: 512 is for a decoder to write to, and 3 with 131072 for reading here.
+    for _ in 0..(if apart { count } else { 1 }) {
+        dx_put_all(l.room + 256, [room[0], room[1], 1, if apart { 1 } else { count }, form, 1, 0, 0, 512, 0, 0])
+        code = dx_call(l.device, DX_NEW_PICTURES, l.room + 256, 0, l.room + 320)
+        if code < 0 { fail d.wrong("has no room for pictures", code) }
+        d.pictures.push(dx_number(l.room + 320))
+    }
+    dx_put_all(l.room + 256, [room[0], room[1], 1, 1, form, 1, 0, 3, 0, 131072, 0])
+    code = dx_call(l.device, DX_NEW_PICTURES, l.room + 256, 0, l.room + 320)
+    if code < 0 { fail d.wrong("has no room for a copy of a picture", code) }
+    d.copy = dx_number(l.room + 320)
+    for i in 0..count {
+        // `D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC`: the kind, that it's flat, and which one.
+        let (all, which) = d.place(i)
+        dx_put_all(l.room + 16, [1, which])
+        code = dx_call(l.video, DX_NEW_VIEW, all, l.room, l.room + 320)
+        if code < 0 { fail d.wrong("can't write to its pictures", code) }
+        d.views.push(dx_number(l.room + 320))
+        d.sizes.push([0; 4])
+    }
+    d.room = room
+    d.bits = s.deep
+    d.grains = s.grains
+}
+
+/// What this picture is in, and the how manieth it is there.
+fn DxDecoder.place(d: DxDecoder, n: u64) -> (u64, u64) { if d.pictures.len() > 1 { (d.pictures[n], 0) } else { (d.pictures[0], n) } }
+
+/// Lets go of all that `set_up` got.
+fn DxDecoder.end_work(mut d: DxDecoder) needs { Dx } {
+    for v in d.views { dx_release(v) }
+    d.views.clear()
+    d.sizes.clear()
+    for p in d.pictures { dx_release(p) }
+    d.pictures.clear()
+    for one in [d.copy, d.work] { dx_release(one) }
+    d.copy = 0
+    d.work = 0
+    d.kept = [.None; 8]
+    d.held.clear()
+}
+
+/// Waits until a picture is done, and copies it.
+fn DxDecoder.copy_out(mut d: DxDecoder, n: u64, at: i64) -> Picture needs { Dx } fails { Error } {
+    if !(std.os.target() is .Windows) { fail Error { what: "this needs Windows" } }
+    let l = d.link
+    let size: u64 = if d.bits > 8 { 2 } else { 1 }
+    let (all, which) = d.place(n)
+    let _ = dx_call(l.context, DX_COPY, d.copy, 0, 0, 0, 0, all, which, 0)
+    let code = dx_call(l.context, DX_OPEN, d.copy, 0, 1, 0, l.room)
+    if code < 0 { fail d.wrong("didn't give a picture", code) }
+    let (from, far) = (dx_number(l.room), get32(dx_bytes(l.room + 8, 4), 0).to_u64())
+    let (w, h, x, top) = (d.sizes[n][0], d.sizes[n][1], d.sizes[n][2], d.sizes[n][3])
+    let (wide, high) = ((w + 1) / 2 * 2, (h + 1) / 2 * 2)
+    let row = wide * size
+    let raw = memory_for(mut d.spare, row * high * 3 / 2)
+    // Both parts have rows of the same length here, and the second one has half as many.
+    for part in 0..2u64 {
+        // Colours are for two rows and two dots each, so their first number is as far to the right as that of the brightness.
+        let start = from + (if part == 0 { top } else { d.room[1] + top / 2 }) * far + x / 2 * 2 * size
+        let begin = part * row * high
+        let rows = if part == 0 { high } else { high / 2 }
+        if far == row { let _ = Dx.read(mut raw.slice_mut(begin, begin + rows * row), start, rows * row); continue }
+        for y in 0..rows { let _ = Dx.read(mut raw.slice_mut(begin + y * row, begin + (y + 1) * row), start + y * far, row) }
+    }
+    let _ = dx_call(l.context, DX_SHUT, d.copy, 0)
+    if d.as_is { return Picture { pixels: move raw, width: w, height: h, at, interlaced: false, top_first: true, dot_w: d.dot[0], dot_h: d.dot[1], deep: size == 2, bits: d.bits } }
+    if wide != w || high != h { raw = trimmed(raw, wide, high, w, h, size) }
+    Picture {
+        pixels: if (size == 2) == d.deep { move raw } else if d.deep { deeper(raw) } else { flatter(raw) },
+        width: w, height: h, at, interlaced: false, top_first: true, dot_w: d.dot[0], dot_h: d.dot[1], deep: d.deep, light: d.light(),
+    }
+}
+
+fn DxDecoder.reuse(mut d: DxDecoder, move p: Picture) { keep_memory(mut d.spare, move p) }
+
+/// What the pictures' numbers mean, as far as they say it.
+fn DxDecoder.light(d: DxDecoder) -> Light { match d.codec { .Av1 => d.av1.light(), .Hevc => d.h265.light(), _ => .Plain } }
+
+/// Forgets what it knows of pictures. The next one has to be a keyframe.
+fn DxDecoder.restart(mut d: DxDecoder) {
+    d.av1.reset()
+    d.vp9.reset()
+    d.h264.reset()
+    d.h265.reset()
+    d.kept = [.None; 8]
+    d.held.clear()
+}
+
+/// How much couldn't be used since it was asked last.
+fn DxDecoder.take_damaged(mut d: DxDecoder) -> u64 { let n = d.damaged; d.damaged = 0; n }
+
+fn DxDecoder.close(move d: DxDecoder) needs { Dx } {
+    d.end_work()
+    let DxDecoder { link, .. } = move d
+    link.close()
+}

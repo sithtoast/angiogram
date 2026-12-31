@@ -212,7 +212,7 @@ priv fn Headers.step_for(mut r: Headers, j: Job, places: Vec<(u64, u64)>, mut ou
         parts.push(angiogram.VaPart { about: part_for(f, y, j.slices[i], h, lists, i + 1 == j.slices.len(), places[i]), spots: [], from: places[i].0, to: places[i].1 })
     }
     out.push(angiogram.VaStep {
-        about: move d, spots: move spots, scales: if f.scaled { scales_for(if y.own_scales { y.scales } else { f.scales }) } else { [] }, parts: move parts, id, keeps: move ids, first: w.fresh, shown: w.shown,
+        about: move d, spots: move spots, scales: if f.scaled { scales_for(if y.own_scales { y.scales } else { f.scales }) } else { [] }, more: [w.set.other.to_i32()], parts: move parts, id, keeps: move ids, first: w.fresh, shown: w.shown,
         x: f.cut[0], y: f.cut[2], w: f.w - f.cut[0] - f.cut[1], h: f.h - f.cut[2] - f.cut[3], most: [f.w, f.h], deep: f.deep[0].to_u64(), dot: [f.wide.to_u64(), f.high.to_u64()],
         // The kinds that all chips know, which are "Main" and "Main 10".
         good: !f.grey && f.deep[0] == f.deep[1] && f.deep[0] <= 10 && !(f.turned || f.skip_odds || f.run_known || f.run_told || f.unsoftened || f.fine || f.learning)

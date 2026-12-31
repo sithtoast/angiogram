@@ -1,0 +1,7 @@
+/// Decodes films with a graphics card on Windows and with the decoders here, and compares every picture.
+Package {
+    name: "angiogram.films"
+    entry: "angiogram.films.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    deps: [Dep { name: "angiogram", allow_ffi: true }]
+}

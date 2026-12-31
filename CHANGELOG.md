@@ -2,6 +2,15 @@
 
 What's new in each version of Angiogram, newest first. **Breaking** marks what programs that use it have to change.
 
+## 0.9.0 (2026-12-30)
+
+- New: on Windows, graphics cards decode H.264, HEVC, VP9 and AV1 through Direct3D 11, the last three with 8 and 10 bits. `open_decoder` and `open_either` use them by themselves, and `find_chips` lists the cards.
+  - Interlaced H.264, and all that a chip can't do, is still decoded here. Programs also start without a graphics card or its driver.
+  - Tried with a Radeon RX 7900 XTX and Intel's Arrow Lake: 58 made films and 930 samples. NVIDIA's weren't tried. The [README](README.md#on-windows) says what to watch for, such as a Radeon that decodes three films in AV1 at once.
+- New: `reuse` hands back a picture, so that a later one gets its memory.
+- Faster: `open_either` keeps its memory when it brings pictures down to 8 bits. With both chips on Windows, AV1 in 4K with 10 bits takes about half as long as without that. On Linux, it takes 4 to 11 % less, but 11 to 17 % more in a program that keeps every picture.
+- Fixed: very short VP9 packets, such as those of 15 bytes in a small film where nothing moves, were lost with AMD's and Intel's chips on Linux. With both real chips, a grey film of 64 by 64 now gives all of its 30 pictures instead of 1.
+
 ## 0.8.0 (2026-12-30)
 
 - New: AMD's and Intel's chips on Linux also decode H.264 and HEVC, the latter with 8 and 10 bits. `open_decoder` uses them by itself, and `find_chips` lists them in `decodes`. Fedora's own drivers don't have these two. RPM Fusion's do.

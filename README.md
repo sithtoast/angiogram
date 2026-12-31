@@ -1,27 +1,28 @@
 # Angiogram
 
-Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no FFmpeg in it, and the only C passes calls on to the video chip's driver on Linux, as Blood can't call what it only finds at run time. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or on Linux through NVIDIA's driver (NVDEC and NVENC), or through VA-API for AMD's and Intel's chips. Programs don't have to know which.
+Video in [Blood](https://blood-lang.org) alone: it decodes, deinterlaces and encodes. There is no FFmpeg in it, and the only C passes calls on to the video chip's driver on Linux and to Direct3D 11 on Windows, as Blood can't call what it only finds at run time. What it doesn't do itself goes straight to the video chip: through macOS (VideoToolbox), or on Linux through NVIDIA's driver (NVDEC and NVENC), or through VA-API for AMD's and Intel's chips, or on Windows through Direct3D 11. Programs don't have to know which.
 
-| | On a Mac | On Linux with an NVIDIA chip | On Linux without one |
-|---|---|---|---|
-| Decoding H.264 | The chip, or the decoder here | The chip, or the decoder here | [The chip](#amds-and-intels-chips), or the decoder here |
-| Decoding interlaced H.264 | The decoder here | The chip, or the decoder here | The decoder here |
-| Decoding HEVC | The chip, or macOS's own decoder | The chip | [The chip](#amds-and-intels-chips), or else only [by itself](#the-decoders-by-themselves) |
-| Decoding MPEG-2 | macOS's own decoder | The chip | Not possible |
-| Decoding MPEG-4 (Xvid, DivX) | The decoder here | The chip, or the decoder here | The decoder here |
-| Decoding VC-1 (Blu-ray, HD DVD) | The decoder here | The chip, or the decoder here | The decoder here |
-| Decoding AV1 | [The chip](#vp8-vp9-and-av1) from the M3 on, or the decoder here | The chip, or the decoder here | [The chip](#amds-and-intels-chips), or the decoder here |
-| Decoding VP9 | [The decoder here](#vp8-vp9-and-av1) | The chip, or the decoder here | [The chip](#amds-and-intels-chips), or the decoder here |
-| Decoding VP8 | The decoder here | The chip, or the decoder here | The decoder here |
-| Deinterlacing | Here | Here | Here |
-| Encoding H.264 and HEVC | The chip | The chip | With [a chip of AMD or Intel](#amds-and-intels-chips), if its driver offers it |
-| Encoding AV1 | Not possible | The chip | With [a chip of AMD or Intel](#amds-and-intels-chips) |
+| | On a Mac | On Linux with an NVIDIA chip | On Linux without one | On Windows |
+|---|---|---|---|---|
+| Decoding H.264 | The chip, or the decoder here | The chip, or the decoder here | [The chip](#amds-and-intels-chips), or the decoder here | [The chip](#on-windows), or the decoder here |
+| Decoding interlaced H.264 | The decoder here | The chip, or the decoder here | The decoder here | The decoder here |
+| Decoding HEVC | The chip, or macOS's own decoder | The chip | [The chip](#amds-and-intels-chips), or else only [by itself](#the-decoders-by-themselves) | [The chip](#on-windows), or else only [by itself](#the-decoders-by-themselves) |
+| Decoding MPEG-2 | macOS's own decoder | The chip | Not possible | Not possible |
+| Decoding MPEG-4 (Xvid, DivX) | The decoder here | The chip, or the decoder here | The decoder here | The decoder here |
+| Decoding VC-1 (Blu-ray, HD DVD) | The decoder here | The chip, or the decoder here | The decoder here | The decoder here |
+| Decoding AV1 | [The chip](#vp8-vp9-and-av1) from the M3 on, or the decoder here | The chip, or the decoder here | [The chip](#amds-and-intels-chips), or the decoder here | [The chip](#on-windows), or the decoder here |
+| Decoding VP9 | [The decoder here](#vp8-vp9-and-av1) | The chip, or the decoder here | [The chip](#amds-and-intels-chips), or the decoder here | [The chip](#on-windows), or the decoder here |
+| Decoding VP8 | The decoder here | The chip, or the decoder here | The decoder here | The decoder here |
+| Deinterlacing | Here | Here | Here | Here |
+| Encoding H.264 and HEVC | The chip | The chip | With [a chip of AMD or Intel](#amds-and-intels-chips), if its driver offers it | Not possible |
+| Encoding AV1 | Not possible | The chip | With [a chip of AMD or Intel](#amds-and-intels-chips) | Not possible |
 
 It needs Blood 0.0.22, and one of these:
 
 - Apple silicon with macOS 15 or later.
 - Linux on x86-64 or arm64. For the chip, NVIDIA's driver has to be there, version 471 or newer. It's only looked for while a program runs, so programs start without it, too. Encoding AV1 needs version 520 or newer. The tests use a made-up driver: see [`test/nvidia`](test/nvidia).
 - For a chip of AMD or Intel on Linux: `libva.so.2`, `libva-drm.so.2` and the driver for the card, which desktops have. They're also only looked for while a program runs.
+- Windows on x86-64, with the driver that the graphics card's maker has for it. Only Windows 11 was tried. Direct3D 11 is also only looked for while a program runs.
 
 Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new), and `find_chip` asks the one that's there. What it can't do, the decoders here do.
 
@@ -38,12 +39,17 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 | Another bitrate on the way | Yes. In the runs with Mesa 26.2.3 it made far less than asked for, about 360 kbit/s instead of 3000. Since 26.3.2 it makes about 3000 | Yes. It takes up to a second to get there |
 | Encoding pictures that are on the card | Yes, also a real screen of 3840 by 1080 with 10 bits | Yes, with 8 bits. No screen was on it |
 | Encoding H.264 and HEVC, with RPM Fusion's drivers | Yes, also a real screen with 10 bits: 3840 by 1080, and with HEVC also 7680 by 2160 | Yes, with 8 bits. No screen was on it |
-| Decoding AV1 and VP9 | Yes: 24 films, with the very same pictures as the decoder here | Yes, the same |
+| Decoding AV1 and VP9 | Yes: 25 films, with the very same pictures as the decoder here. Two have an odd height, and one has packets of only 15 bytes | Yes, the same |
 | Decoding H.264 and HEVC, with RPM Fusion's drivers | Yes: 17 films, HEVC also with 10 bits, with the very same pictures as the decoders here | Yes, the same |
 
 A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
 
-For Windows it isn't meant yet.
+| On Windows 11, through Direct3D 11 | Radeon RX 7900 XTX (driver 26.12.1) | Intel Arrow Lake (driver 32.0.101.8331) |
+|---|---|---|
+| Decoding H.264, HEVC, VP9 and AV1 | Yes: 58 made films and 930 samples. All that the chip did was the very same as with the decoders here, but for one sample with slice groups, which isn't read right here, and for damaged parts | Yes, the same |
+| HEVC, VP9 and AV1 with 10 bits, jumps, sizes that change, and damage on the way | Yes | Yes |
+
+A chip of NVIDIA should do it in the same way on Windows, but none was tried.
 
 ## Try it
 
@@ -62,16 +68,16 @@ build/decode < in.ts | build/encode out.h264 6000000
 To add it to a package of yours:
 
 ```sh
-blood pkg add github:sithtoast/angiogram@v0.8.0 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
+blood pkg add github:sithtoast/angiogram@v0.9.0 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
   --allow-callback angiogram_nvidia_header --allow-callback angiogram_nvidia_coded --allow-callback angiogram_nvidia_shown
 ```
 
-Blood refuses to add it without those: they allow its calls to macOS and to the drivers on Linux, and the functions that those call back, two for macOS and three for NVIDIA. For Linux, `lib/calls.c` is built too. You can also write it in your `package.blood` yourself:
+Blood refuses to add it without those: they allow its calls to macOS, to the drivers on Linux and to Windows, and the functions that those call back, two for macOS and three for NVIDIA. `lib/calls.c` is built too for Linux, and `lib/windows.c` for Windows. You can also write it in your `package.blood` yourself:
 
 ```blood
 deps: [Dep {
     name: "angiogram"
-    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.8.0" }
+    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.9.0" }
     allow_ffi: true
     allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"]
 }]
@@ -109,8 +115,9 @@ while d.take()? is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
 - The size can change on the way. Look at each picture's `width` and `height`.
 - `dot_w` and `dot_h` say how wide and high a dot is. Older channels often have dots that aren't square.
 - HEVC can come with all its 10 bits: `open_decoder(.Hevc, deep: true)`. Pictures are then `P010`: like `Nv12`, but each number has two bytes, with the 10 bits at the upper end. Without `deep`, 10 bits become 8.
-- `light` says whether HEVC, or AV1 with a chip of Apple, AMD or Intel, is HDR (`Pq` or `Hlg`). The numbers stay as they are in the video: bringing HDR down to a common screen is up to you.
+- `light` says whether HEVC, or AV1 with a chip of Apple, AMD or Intel or on Windows, is HDR (`Pq` or `Hlg`). The numbers stay as they are in the video: bringing HDR down to a common screen is up to you.
 - `take_raw` gives a picture where its maker has it, without copying it. `place` says what that is: so far only a `CVPixelBuffer` on a Mac, for showing it with Metal or Core Image. There can be other kinds later, so end a `match` over it with `_`. Close it soon. Pictures from NVIDIA's chip and from the decoders here only come as copies, so it fails for them, and `take` still gives them.
+- `reuse` hands back a picture that you're done with, so that a later one gets its memory. Nobody has to, but new memory for each picture takes much of the time in 4K. So far that's for Windows, and for what `open_either` makes here. On Linux, AV1 in 4K with 10 bits took about 10 % less time with it than in 0.8.0. A program that keeps every picture took 11 to 17 % more. Why isn't known yet.
 - If the chip can't do some H.264, MPEG-4 or VC-1, or stops doing it on the way, the decoder here goes on from the last keyframe. No picture is missing or comes twice, and `uses_chip` says who does it.
 - When the times jump back, as when a source begins again, it goes on at the next keyframe. `restart` does that too, but drops what wasn't taken.
 
@@ -171,6 +178,24 @@ They also decode H.264, HEVC, AV1 and VP9, if the driver offers it. Each packet 
 - HEVC is for Main and Main 10. `open_decoder` fails if the chip can't do it, or if the video has more colours or bits. `angiogram.h265` decodes it without one.
 - With Fedora's own drivers, neither H.264 nor HEVC is there: see above.
 - A picture of 1920 by 1080 in H.264 or HEVC took both of the cards above 3 to 4 ms, with the copy, and one of 3840 by 2160 in HEVC with 10 bits 15 to 18 ms.
+
+### On Windows
+
+Direct3D 11 leads to the chips of all makers there. They decode H.264, HEVC, VP9 and AV1, if the driver offers it, but nothing is encoded yet. `find_chips` lists the cards, counted from 1. Each packet is decoded when it's pushed, and its picture is copied to the computer's memory.
+
+- What's said above goes here too: `open_either` is best for AV1 and VP9, H.264 has 8 bits and whole pictures, and HEVC is for Main and Main 10 and fails without a chip.
+- H.264 and HEVC below 64 by 32 aren't given to a chip: the Radeon made other pictures of some without saying so. Intel's has no HEVC below 64 by 64.
+- After damaged H.264, the Radeon made wrong pictures even in the next film, or in another program. So on AMD's cards, twelve grey pictures that nobody sees go before each keyframe but the first. That takes about 9 ms at 1920 by 1080, and 76 at 3840 by 2160. It nearly always helps: with films damaged on purpose, something was still wrong later on in 2 of 640 tries, instead of 83 of 240 without it. Films without damage were always right.
+- With several programs that decode at once, the Radeon can still make wrong pictures, and nothing says so. With AV1, two at once were right, but three weren't. Microsoft's own H.264 decoder has the same trouble there. Intel's chip was right with six at once. The tests decode several films at once, too, so a few of those for AV1 can fail with a Radeon. Each passes by itself.
+- Neither driver says when a picture is damaged. In H.264 and HEVC it's shown as the chip made it, and what follows is right again from the next keyframe on, but for what's said above of the Radeon. `damaged` only counts what can be seen in the headers.
+- With the copy, a picture took these times:
+
+| | RX 7900 XTX | Intel Arrow Lake |
+|---|---|---|
+| 1920 by 1080 in H.264 | 4.0 ms | 4.8 ms |
+| 1920 by 1080 in HEVC, VP9 and AV1 | 2 to 3 ms | 3 ms |
+| 3840 by 2160 in VP9 and AV1 | 9 to 11 ms | 8 to 9 ms |
+| 3840 by 2160 in HEVC and AV1 with 10 bits | 11 to 15 ms | 14 to 17 ms |
 
 ### MPEG-4
 
@@ -255,7 +280,8 @@ while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
 - MPEG-4 with shapes, sprites, layers or data partitioning, which films don't have, and DivX 3, which came before MPEG-4. Mistakes of very old versions of Xvid and DivX aren't made up for.
 - VC-1 of the Simple and Main Profile, which is WMV3 in `.wmv` files. VC-1 can also ask for a picture to be stretched, or for only a part of it to be shown. That's ignored.
 - Encode pictures that are on the graphics chip without copying them, but for AMD's and Intel's on Linux.
-- Decode interlaced H.264, MPEG-2, MPEG-4, VC-1 and VP8 with AMD's or Intel's chips.
+- Decode interlaced H.264, MPEG-2, MPEG-4, VC-1 and VP8 with AMD's or Intel's chips, or with any chip on Windows.
+- Encode on Windows.
 
 ## Licence
 
@@ -263,11 +289,11 @@ while v.picture(mut p) is .Some(time) { show(p.y, p.u, p.v, p.w, p.h, time) }
 
 The decoders for H.264, HEVC, VP8, VP9 and AV1 come from [Bloodamp](https://github.com/sithtoast/bloodamp), by the same author, who put these copies under MIT. The first two follow Recommendations ITU-T H.264 and H.265, and their tables come from there. VP8 follows RFC 6386, and VP9 and AV1 their Bitstream & Decoding Process Specifications. The MPEG-4 decoder was written for this package. It follows ISO/IEC 14496-2, and its tables come from there. So was the VC-1 decoder, which follows SMPTE ST 421:2013. Patents may still cover H.264, HEVC and VC-1 in some countries.
 
-The places and numbers for NVIDIA's driver follow its public definitions, and nothing of NVIDIA's is in here. The same goes for VA-API.
+The places and numbers for NVIDIA's driver follow its public definitions, and nothing of NVIDIA's is in here. The same goes for VA-API, and for Direct3D 11, whose numbers are those of Microsoft's headers.
 
 ## Adding another chip
 
-`src/decoder.blood` and `src/encoder.blood` don't know any chip. They keep pictures in order, wait for keyframes, and hand the work to a maker: `mac_decoder.blood`, `nvidia_decoder.blood`, `va_decoder.blood`, `va_encoder.blood`, or a decoder here. A new one, such as Vulkan's video functions on Windows, needs a file of its own for each, its calls in the bundle `Chip`, and a line where the others are chosen and called. If it keeps pictures where they can be shown without copying, that's another kind of `Place`.
+`src/decoder.blood` and `src/encoder.blood` don't know any chip. They keep pictures in order, wait for keyframes, and hand the work to a maker: `mac_decoder.blood`, `nvidia_decoder.blood`, `va_decoder.blood`, `va_encoder.blood`, `dx_decoder.blood`, or a decoder here. A new one, such as an encoder for Windows, needs a file of its own for each, its calls in the bundle `Chip`, and a line where the others are chosen and called. If it keeps pictures where they can be shown without copying, that's another kind of `Place`.
 
 ## Testing
 
@@ -295,3 +321,14 @@ FFMPEG_IMAGE=jellyfin/jellyfin:latest test/va/sliced.py build/linux build/va
 ```
 
 On a PC, `sudo ./card` (or `sudo ./card hevc` for only one kind) says what its cards made of test pictures and of the screen, and how long it took. `test/va/films.py build/linux/card` puts films behind it, which it then also decodes with each card, and compares with the decoders here.
+
+For Windows, `test/windows/build DIR` builds `films.exe` from WSL, which decodes films with a graphics card and with the decoders here, and compares every picture. The top of `build` says what it needs. `test/windows/films.py DIR` makes films for it with FFmpeg, on Linux:
+
+```sh
+films.exe                     # which cards there are, and what they decode
+films.exe 1 film.ivf          # with card 1. `deep` before the files is for 10 bits
+films.exe 1 again film.ivf    # jumps around
+films.exe 1 broken film.ivf   # damages it, and sees whether it's right again afterwards
+```
+
+Try one program at a time with a Radeon. `blood test` starts many, and then some of its tests with the chip can fail there.

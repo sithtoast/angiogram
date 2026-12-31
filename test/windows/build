@@ -1,0 +1,14 @@
+#!/bin/sh
+# Builds films, the program that tries graphics cards on Windows, from WSL with Blood's Windows compiler.
+# Usage: test/windows/build DIR [test]     DIR is on a Windows drive, and "test" runs the package's tests there as well.
+# It needs BLOOD_TOOLS, a folder with Blood 0.0.22 in blood/ and Clang in llvm/, and Visual Studio's C++ Build Tools with a Windows SDK.
+set -eu
+cd "$(dirname "$0")/../.."
+dir=$1
+tools=${BLOOD_TOOLS:?where are blood/ and llvm/?}
+mkdir -p "$dir"
+rsync -rt --delete --exclude=.git --exclude=.blood --exclude='*.exe' package.blood workspace.blood src lib examples test "$dir/"
+export BLOOD_CC="$tools/llvm/bin/clang.exe" WSLENV="${WSLENV:-}:BLOOD_CC/p"
+cd "$dir"
+if [ "${2:-}" = test ]; then "$tools/blood/bin/blood.exe" test; fi
+"$tools/blood/bin/blood.exe" build angiogram.films.main -o films.exe

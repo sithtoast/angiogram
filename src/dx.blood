@@ -1,0 +1,251 @@
+/// Direct3D 11, for `dx_decoder.blood`: its calls, how to find them, and the graphics cards. On Windows it leads to the video chips of all makers.
+///
+/// Nothing is linked with it. Its libraries are loaded while the program runs, so a program starts just as well on a computer
+/// without them. The numbers here for where things lie are those of Microsoft's `d3d11.h`, `dxgi.h` and `dxva.h`.
+namespace angiogram
+
+/// The calls to Direct3D 11, and to Windows for memory and libraries. Programs `provide` `Chip`, which has this in it.
+///
+/// Everything that has to be handed over as an address lies in the `room` of a `DxLink`. The calls that answer a number give 0 or more if it went well.
+pub shareable extern service Dx {
+    /// `how` is 2048, to look for it only among Windows's own.
+    @target(os: "windows")
+    priv fn open_library(@ptr name: [u16], none: u64, how: u32) -> u64 = "LoadLibraryExW"
+    /// `name` is an address.
+    @target(os: "windows")
+    priv fn find_in(library: u64, name: u64) -> u64 = "GetProcAddress"
+    @target(os: "windows")
+    priv fn room(count: u64, size: u64) -> u64 = "calloc"
+    @target(os: "windows")
+    priv fn give_back(at: u64) = "free"
+    @target(os: "windows")
+    priv fn write(to: u64, @ptr bytes: [u8], n: u64) -> u64 = "memcpy"
+    @target(os: "windows")
+    priv fn read(@ptr mut out: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    /// Waits for so many thousandths of a second.
+    @target(os: "windows")
+    priv fn pause(time: u32) = "Sleep"
+    // Those in lib/windows.c.
+    @target(os: "windows")
+    priv fn table() -> u64 = "angiogram_dx_table"
+    @target(os: "windows")
+    priv fn new_list(kind: u64, out: u64) -> i32 = "angiogram_CreateDXGIFactory1"
+    @target(os: "windows")
+    priv fn new_device(card: u64, kind: u64, library: u64, flags: u64, levels: u64, count: u64, version: u64, device: u64, level: u64, context: u64) -> i32 = "angiogram_D3D11CreateDevice"
+    /// Calls the function of an object that's at `place` in its list.
+    @target(os: "windows")
+    priv fn call(object: u64, place: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> i32 = "angiogram_dx_call"
+}
+
+// Where functions are in the lists of their objects. The first of each is to ask for another side of it, and the third to let go of it.
+priv const DX_OTHER_SIDE: u64 = 0
+priv const DX_RELEASE: u64 = 2
+/// Of the list of cards, and of a card: `EnumAdapters1` and `GetDesc1`.
+priv const DX_CARD: u64 = 12
+priv const DX_ABOUT_CARD: u64 = 10
+/// Of `ID3D11Device`: `CreateTexture2D`.
+priv const DX_NEW_PICTURES: u64 = 5
+/// Of `ID3D11DeviceContext`: `Map`, `Unmap` and `CopySubresourceRegion`.
+priv const DX_OPEN: u64 = 14
+priv const DX_SHUT: u64 = 15
+priv const DX_COPY: u64 = 46
+/// Of `ID3D11VideoDevice`: `CreateVideoDecoder`, `CreateVideoDecoderOutputView`, `CheckVideoDecoderFormat`, `GetVideoDecoderConfigCount` and `GetVideoDecoderConfig`.
+priv const DX_NEW_WORK: u64 = 3
+priv const DX_NEW_VIEW: u64 = 7
+priv const DX_CAN: u64 = 13
+priv const DX_WAY_COUNT: u64 = 14
+priv const DX_WAY: u64 = 15
+/// Of `ID3D11VideoContext`: `GetDecoderBuffer`, `ReleaseDecoderBuffer`, `DecoderBeginFrame`, `DecoderEndFrame` and `SubmitDecoderBuffers`.
+priv const DX_OPEN_NOTE: u64 = 7
+priv const DX_SHUT_NOTE: u64 = 8
+priv const DX_BEGIN: u64 = 9
+priv const DX_END: u64 = 10
+priv const DX_HAND_OVER: u64 = 11
+
+// What Windows calls things: 16 bytes each, here as two numbers.
+priv const DX_LIST_ID: [u64; 2] = [0x4dba_f26f_770a_ae78, 0x87b3_d183_3c25_29a8]
+priv const DX_VIDEO_DEVICE_ID: [u64; 2] = [0x4689_975a_10ec_4d5b, 0x33e3_0fc3_aad0_e4b9]
+priv const DX_VIDEO_CONTEXT_ID: [u64; 2] = [0x4a74_3c0e_61f2_1c45, 0xe4d5_9a0d_1067_ea9c]
+/// Nothing is encrypted.
+priv const DX_PLAIN_ID: [u64; 2] = [0x11d3_a0c7_1b81_bed0, 0xc573_2e4f_c000_84b9]
+/// Kinds of video: H.264 without film grain, HEVC with 8 bits and with 10, VP9 with 8 and with 10, and AV1.
+priv const DX_H264: [u64; 2] = [0x11d3_a0c7_1b81_be68, 0xc573_2e4f_c000_84b9]
+priv const DX_HEVC: [u64; 2] = [0x4452_2f4c_5b11_d51b, 0xc00c_16a1_f209_c3bc]
+priv const DX_HEVC_DEEP: [u64; 2] = [0x4d19_ef1a_107a_f0e0, 0x133d_0763_a167_a8ab]
+priv const DX_VP9: [u64; 2] = [0x4585_a1d0_4637_07f8, 0x9eb8_606d_aa83_6d87]
+priv const DX_VP9_DEEP: [u64; 2] = [0x48aa_6ecf_a4c7_49ef, 0xf75f_16a1_a750_4884]
+priv const DX_AV1: [u64; 2] = [0x46ba_cf53_b8be_4ccb, 0x2a5d_daa6_b8d6_598d]
+
+/// Pictures with 8 bits, and with 10: `NV12` and `P010`.
+priv const DX_FLAT: u64 = 103
+priv const DX_DEEP: u64 = 104
+
+/// A card that's in use. Give it back with `close`.
+@derive(Copy)
+struct DxLink {
+    device: u64,
+    context: u64,
+    /// The sides of those two that are for video.
+    video: u64,
+    video_context: u64,
+    /// `DX_ROOM` bytes that Windows can be told addresses in.
+    room: u64,
+    card: u64,
+    /// The number that the card's maker has everywhere.
+    maker: u32,
+}
+
+priv const DX_AMD: u32 = 0x1002
+
+priv const DX_ROOM: u64 = 4096
+/// Cards are numbered from 1 on, in the order that Windows has them in.
+priv const DX_MOST_CARDS: u64 = 16
+
+/// `n` bytes from an address.
+priv fn dx_bytes(at: u64, n: u64) -> Vec<u8> needs { Dx } {
+    let d: Vec<u8> = Vec.filled(n, 0)
+    if !(std.os.target() is .Windows) || at == 0 || n == 0 { return d }
+    let _ = Dx.read(mut d, at, n)
+    d
+}
+priv fn dx_put(at: u64, d: [u8]) needs { Dx } { if std.os.target() is .Windows { if d.len() > 0 { let _ = Dx.write(at, d, d.len()) } } }
+priv fn dx_number(at: u64) -> u64 needs { Dx } { get64(dx_bytes(at, 8), 0) }
+/// Numbers of 4 bytes one after another.
+priv fn dx_put_all(at: u64, all: [u64]) needs { Dx } {
+    let d: Vec<u8> = Vec.filled(all.len() * 4, 0)
+    for i in 0..all.len() { set32(mut d, i * 4, all[i]) }
+    dx_put(at, d)
+}
+priv fn dx_put_id(at: u64, id: [u64; 2]) needs { Dx } {
+    let d: Vec<u8> = Vec.filled(16, 0)
+    for i in 0..2u64 { set64(mut d, i * 8, id[i]) }
+    dx_put(at, d)
+}
+
+/// Calls a function of an object. What it doesn't take stays 0.
+priv fn dx_call(object: u64, place: u64, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, f: u64 = 0, g: u64 = 0, h: u64 = 0) -> i32 needs { Dx } {
+    if !(std.os.target() is .Windows) || object == 0 { return -1 }
+    Dx.call(object, place, a, b, c, d, e, f, g, h)
+}
+priv fn dx_release(object: u64) needs { Dx } { if object != 0 { let _ = dx_call(object, DX_RELEASE) } }
+
+/// Loads Direct3D 11's libraries and finds what's needed in them. It fails if they aren't there.
+///
+/// It does the same each time, and only once if it went well.
+priv fn dx_find() needs { Dx } fails { Error } {
+    if !(std.os.target() is .Windows) { fail Error { what: "there's no video chip here that can be used" } }
+    let table = Dx.table()
+    if dx_number(table + 24) != 0 { return }
+    for (i, name) in [(0u64, "d3d11.dll"), (1, "dxgi.dll")] {
+        let wide: Vec<u16> = []
+        for b in std.bytes.of_str(name) { wide.push(b.to_u16()) }
+        wide.push(0)
+        let l = Dx.open_library(wide, 0, 2048)
+        if l == 0 { fail Error { what: "Direct3D 11 isn't there: $name is missing" } }
+        let place = Dx.find_in(l, dx_number(table + i * 16))
+        if place == 0 { fail Error { what: "Direct3D 11 is too old: there's something missing in $name" } }
+        let raw: Vec<u8> = Vec.filled(8, 0)
+        set64(mut raw, 0, place)
+        dx_put(table + i * 16 + 8, raw)
+    }
+}
+
+/// A graphics card, as Windows describes it. `kind` is its maker and which of theirs it is.
+struct DxCard { card: u64, name: str, kind: [u32; 3] }
+
+/// All graphics cards. Windows can have one several times, and there's always one that's only a program: those are left out.
+priv fn dx_cards() -> Vec<DxCard> needs { Dx } fails { Error } {
+    dx_find()?
+    let out: Vec<DxCard> = []
+    if !(std.os.target() is .Windows) { return out }
+    let room = Dx.room(1, DX_ROOM)
+    if room == 0 { fail Error { what: "there's no memory left" } }
+    defer Dx.give_back(room)
+    dx_put_id(room, DX_LIST_ID)
+    let made = Dx.new_list(room, room + 16)
+    if made < 0 { fail Error { what: "Windows doesn't tell which graphics cards there are", code: made } }
+    let list = dx_number(room + 16)
+    defer dx_release(list)
+    for n in 0..DX_MOST_CARDS {
+        if dx_call(list, DX_CARD, n, room + 16) < 0 { break }
+        let one = dx_number(room + 16)
+        let told = dx_call(one, DX_ABOUT_CARD, room + 64)
+        dx_release(one)
+        if told < 0 { continue }
+        let d = dx_bytes(room + 64, 312)
+        if get32(d, 304) & 2 != 0 { continue }
+        let kind: [u32; 3] = [get32(d, 256), get32(d, 260), get32(d, 264)]
+        let again = false
+        for o in out { if o.kind == kind { again = true } }
+        if again { continue }
+        let name: Vec<u8> = []
+        for i in 0..128u64 { let c = d[i * 2]; if c == 0 && d[i * 2 + 1] == 0 { break }; name.push(if c >= 32 && c < 127 && d[i * 2 + 1] == 0 { c } else { 32 }) }
+        out.push(DxCard { card: n + 1, name: (std.bytes.to_str(name) ?? "").trim().clone(), kind })
+    }
+    out
+}
+
+/// Opens the card with this number.
+priv fn dx_link(card: u64) -> DxLink needs { Dx } fails { Error } {
+    dx_find()?
+    if !(std.os.target() is .Windows) { fail Error { what: "this needs Windows" } }
+    let room = Dx.room(1, DX_ROOM)
+    if room == 0 { fail Error { what: "there's no memory left" } }
+    let l = DxLink { device: 0, context: 0, video: 0, video_context: 0, room, card, maker: 0 }
+    dx_put_id(room, DX_LIST_ID)
+    let code = Dx.new_list(room, room + 16)
+    if code < 0 { l.close(); fail Error { what: "Windows doesn't tell which graphics cards there are", code } }
+    let list = dx_number(room + 16)
+    code = dx_call(list, DX_CARD, card - 1, room + 24)
+    dx_release(list)
+    if code < 0 { l.close(); fail Error { what: "there's no graphics card with the number $card", code } }
+    let one = dx_number(room + 24)
+    if dx_call(one, DX_ABOUT_CARD, room + 64) >= 0 { l.maker = get32(dx_bytes(room + 64, 312), 256) }
+    // 2048 asks for one that knows video, and 7 is the version of Direct3D 11's definitions.
+    code = Dx.new_device(one, 0, 0, 2048, 0, 0, 7, room + 32, 0, room + 40)
+    dx_release(one)
+    if code < 0 { l.close(); fail Error { what: "the graphics card has no driver that decodes video", code } }
+    l.device = dx_number(room + 32)
+    l.context = dx_number(room + 40)
+    dx_put_id(room, DX_VIDEO_DEVICE_ID)
+    code = dx_call(l.device, DX_OTHER_SIDE, room, room + 48)
+    if code >= 0 {
+        l.video = dx_number(room + 48)
+        dx_put_id(room, DX_VIDEO_CONTEXT_ID)
+        code = dx_call(l.context, DX_OTHER_SIDE, room, room + 56)
+        if code >= 0 { l.video_context = dx_number(room + 56) }
+    }
+    if code < 0 { l.close(); fail Error { what: "the graphics card has no driver that decodes video", code } }
+    l
+}
+
+fn DxLink.close(l: DxLink) needs { Dx } {
+    if !(std.os.target() is .Windows) { return }
+    for one in [l.video_context, l.video, l.context, l.device] { dx_release(one) }
+    Dx.give_back(l.room)
+}
+
+/// The card's name.
+fn DxLink.name(l: DxLink) -> str needs { Dx } {
+    try { for c in dx_cards()? { if c.card == l.card { return c.name.clone() } } } catch { Error { .. } => {} }
+    "graphics card"
+}
+
+/// What Windows calls a kind of video, or `None` if it's not among those that are decoded here.
+priv fn dx_kind(codec: Codec, deep: bool) -> Option<[u64; 2]> {
+    match codec {
+        .H264 => if deep { .None } else { .Some(DX_H264) },
+        .Hevc => .Some(if deep { DX_HEVC_DEEP } else { DX_HEVC }),
+        .Vp9 => .Some(if deep { DX_VP9_DEEP } else { DX_VP9 }),
+        .Av1 => .Some(DX_AV1),
+        _ => .None,
+    }
+}
+
+/// Whether the card can decode this.
+fn DxLink.decodes(l: DxLink, codec: Codec, deep: bool = false) -> bool needs { Dx } {
+    let id = dx_kind(codec, deep) ?? return false
+    dx_put_id(l.room, id)
+    dx_put_all(l.room + 16, [0])
+    dx_call(l.video, DX_CAN, l.room, if deep { DX_DEEP } else { DX_FLAT }, l.room + 16) >= 0 && get32(dx_bytes(l.room + 16, 4), 0) != 0
+}

@@ -16,7 +16,7 @@ fn Headers.steps(mut r: Headers, p: [u8]) -> (Vec<angiogram.VaStep>, u64) {
     let out: Vec<angiogram.VaStep> = []
     let wrong: u64 = 0
     for (from, to) in parts(p) {
-        let .Some(told) = read_head(mut r.reads, p[from..to]) else { wrong += 1; continue }
+        let .Some(told) = read_head(mut r.reads, with_room(p[from..to])) else { wrong += 1; continue }
         let (h, at, first) = told
         if h.kind.w == 0 {
             if r.reads.slots[h.context].is_none() { wrong += 1; continue }
@@ -31,6 +31,13 @@ fn Headers.steps(mut r: Headers, p: [u8]) -> (Vec<angiogram.VaStep>, u64) {
         if out[last].shown { for i in 0..last { out[i].shown = false } }
     }
     (out, wrong)
+}
+
+/// The beginning of a packet, with some zeros behind a short one: what reads it takes the last few bytes for zeros otherwise, and the picture is lost.
+priv fn with_room(p: [u8]) -> Vec<u8> {
+    let d: Vec<u8> = p[..std.num.min(p.len(), 512)].to_vec()
+    if p.len() < 512 { d.push_bytes([0u8; 16]) }
+    d
 }
 
 priv fn bit(on: bool, at: u32) -> u64 { if on { 1u64 << at } else { 0 } }
@@ -66,8 +73,19 @@ priv fn step_for(h: Head, at: u64, first: u64, from: u64, to: u64) -> angiogram.
         // The first number of a square comes second here.
         for j in 0..4u64 { angiogram.set16(mut piece, q + 10 + j * 2, h.steps[i][j ^ 1].to_u64()) }
     }
+    // How coarse it is, what it says of smoothing, and what it says of the eight sorts of places, with a bit for each thing that's told of one.
+    let more: Vec<i32> = h.coarse.to_vec()
+    more.push((bit(h.kept.adjust, 0) | bit(h.adjusts, 1) | bit(h.past, 2)).to_i32())
+    for v in h.kept.by_ref { more.push(v) }
+    for v in h.kept.by_way { more.push(v) }
+    more.push(if h.kept.exact { 1 } else { 0 })
+    for i in 0..8u64 {
+        let told: u64 = 0
+        for k in 0..4u64 { more.push(h.kept.value[i][k]); told |= bit(h.kept.told[i][k], k.to_u32()) }
+        more.push(told.to_i32())
+    }
     angiogram.VaStep {
-        about: move d, pieces: move piece, count: 1, from, to, first: h.key, renews: h.renews, shown: h.shown, w: k.w, h: k.h, most: [k.w, k.h], deep: k.deep.to_u64(),
+        about: move d, more: move more, pieces: move piece, count: 1, from, to, first: h.key, renews: h.renews, shown: h.shown, w: k.w, h: k.h, most: [k.w, k.h], deep: k.deep.to_u64(),
         good: k.half == [1, 1] && k.deep < 12 && at < 256,
     }
 }
