@@ -8,8 +8,8 @@ What's new in each version of Angiogram, newest first. **Breaking** marks what p
   - Interlaced H.264, and all that a chip can't do, is still decoded here. Programs also start without a graphics card or its driver.
   - Tried with a Radeon RX 7900 XTX and Intel's Arrow Lake: 58 made films and 930 samples. NVIDIA's weren't tried. The [README](README.md#on-windows) says what to watch for.
 - New: `reuse` hands back a picture, so that a later one gets its memory.
-- Faster: `open_either` keeps its memory when it brings pictures down to 8 bits. With both chips on Windows, AV1 in 4K with 10 bits takes about half as long as without that.
-- Fixed: very short VP9 packets, under about 20 bytes, were lost with AMD's and Intel's chips on Linux. A made-up test shows it. It wasn't tried with a real chip there.
+- Faster: `open_either` keeps its memory when it brings pictures down to 8 bits. With both chips on Windows, AV1 in 4K with 10 bits takes about half as long as without that. On Linux, it takes 4 to 11 % less, but 11 to 17 % more in a program that keeps every picture.
+- Fixed: very short VP9 packets, such as those of 15 bytes in a small film where nothing moves, were lost with AMD's and Intel's chips on Linux. With both real chips, a grey film of 64 by 64 now gives all of its 30 pictures instead of 1.
 
 ## 0.8.0 (2026-12-30)
 

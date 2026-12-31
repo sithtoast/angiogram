@@ -39,7 +39,7 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 | Another bitrate on the way | Yes. In the runs with Mesa 26.2.3 it made far less than asked for, about 360 kbit/s instead of 3000. Since 26.3.2 it makes about 3000 | Yes. It takes up to a second to get there |
 | Encoding pictures that are on the card | Yes, also a real screen of 3840 by 1080 with 10 bits | Yes, with 8 bits. No screen was on it |
 | Encoding H.264 and HEVC, with RPM Fusion's drivers | Yes, also a real screen with 10 bits: 3840 by 1080, and with HEVC also 7680 by 2160 | Yes, with 8 bits. No screen was on it |
-| Decoding AV1 and VP9 | Yes: 24 films, with the very same pictures as the decoder here | Yes, the same |
+| Decoding AV1 and VP9 | Yes: 25 films, with the very same pictures as the decoder here. Two have an odd height, and one has packets of only 15 bytes | Yes, the same |
 | Decoding H.264 and HEVC, with RPM Fusion's drivers | Yes: 17 films, HEVC also with 10 bits, with the very same pictures as the decoders here | Yes, the same |
 
 A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
@@ -117,7 +117,7 @@ while d.take()? is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
 - HEVC can come with all its 10 bits: `open_decoder(.Hevc, deep: true)`. Pictures are then `P010`: like `Nv12`, but each number has two bytes, with the 10 bits at the upper end. Without `deep`, 10 bits become 8.
 - `light` says whether HEVC, or AV1 with a chip of Apple, AMD or Intel or on Windows, is HDR (`Pq` or `Hlg`). The numbers stay as they are in the video: bringing HDR down to a common screen is up to you.
 - `take_raw` gives a picture where its maker has it, without copying it. `place` says what that is: so far only a `CVPixelBuffer` on a Mac, for showing it with Metal or Core Image. There can be other kinds later, so end a `match` over it with `_`. Close it soon. Pictures from NVIDIA's chip and from the decoders here only come as copies, so it fails for them, and `take` still gives them.
-- `reuse` hands back a picture that you're done with, so that a later one gets its memory. Nobody has to, but new memory for each picture takes much of the time in 4K. So far that's for Windows, and for what `open_either` makes here.
+- `reuse` hands back a picture that you're done with, so that a later one gets its memory. Nobody has to, but new memory for each picture takes much of the time in 4K. So far that's for Windows, and for what `open_either` makes here. On Linux, AV1 in 4K with 10 bits took about 10 % less time with it than in 0.8.0. A program that keeps every picture took 11 to 17 % more. Why isn't known yet.
 - If the chip can't do some H.264, MPEG-4 or VC-1, or stops doing it on the way, the decoder here goes on from the last keyframe. No picture is missing or comes twice, and `uses_chip` says who does it.
 - When the times jump back, as when a source begins again, it goes on at the next keyframe. `restart` does that too, but drops what wasn't taken.
 
