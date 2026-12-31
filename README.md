@@ -68,7 +68,7 @@ build/decode < in.ts | build/encode out.h264 6000000
 To add it to a package of yours:
 
 ```sh
-blood pkg add github:sithtoast/angiogram@v0.8.0 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
+blood pkg add github:sithtoast/angiogram@v0.9.0 --allow-ffi --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
   --allow-callback angiogram_nvidia_header --allow-callback angiogram_nvidia_coded --allow-callback angiogram_nvidia_shown
 ```
 
@@ -77,7 +77,7 @@ Blood refuses to add it without those: they allow its calls to macOS, to the dri
 ```blood
 deps: [Dep {
     name: "angiogram"
-    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.8.0" }
+    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.9.0" }
     allow_ffi: true
     allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"]
 }]
@@ -185,9 +185,9 @@ Direct3D 11 leads to the chips of all makers there. They decode H.264, HEVC, VP9
 
 - What's said above goes here too: `open_either` is best for AV1 and VP9, H.264 has 8 bits and whole pictures, and HEVC is for Main and Main 10 and fails without a chip.
 - H.264 and HEVC below 64 by 32 aren't given to a chip: the Radeon made other pictures of some without saying so. Intel's has no HEVC below 64 by 64.
-- After damaged H.264, the Radeon made wrong pictures even in the next film, or in another program. So on AMD's cards, three grey pictures that nobody sees go before a keyframe. That takes about 0.1 ms for each picture of 1920 by 1080.
-- With several programs that decode at once, the Radeon can still make wrong pictures. So does Microsoft's own H.264 decoder there. Intel's chip didn't.
-- Neither driver says when a picture is damaged. In H.264 and HEVC it's shown as the chip made it, and what follows is right again from the next keyframe on. `damaged` only counts what can be seen in the headers.
+- After damaged H.264, the Radeon made wrong pictures even in the next film, or in another program. So on AMD's cards, three grey pictures that nobody sees go before a keyframe. That takes about 0.1 ms for each picture of 1920 by 1080. It helps, but not always: with films damaged on purpose, something was still wrong later on in 27 of 240 tries, mostly one picture, instead of 83 without it. Films without damage were always right.
+- With several programs that decode at once, the Radeon can still make wrong pictures, and nothing says so. With AV1, two at once were right, but three weren't. Microsoft's own H.264 decoder has the same trouble there. Intel's chip was right with six at once. The tests decode several films at once, too, so a few of those for AV1 can fail with a Radeon. Each passes by itself.
+- Neither driver says when a picture is damaged. In H.264 and HEVC it's shown as the chip made it, and what follows is right again from the next keyframe on, but for what's said above of the Radeon. `damaged` only counts what can be seen in the headers.
 - With the copy, a picture took these times:
 
 | | RX 7900 XTX | Intel Arrow Lake |

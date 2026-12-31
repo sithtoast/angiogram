@@ -3,7 +3,7 @@
 /// There are no `caps` here on purpose: only the decoders for HEVC, VP9 and AV1 need `.Scheduler`, so only who uses those has to allow it.
 Package {
     name: "angiogram"
-    version: "0.8.0"
+    version: "0.9.0"
     ffi: Ffi {
         symbols: [
             "CFBooleanGetValue", "CFDataCreate", "CFDataGetBytePtr", "CFDictionaryCreateMutable", "CFDictionaryGetValue",
