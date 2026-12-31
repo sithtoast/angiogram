@@ -112,8 +112,9 @@ fn DxDecoder.step(mut d: DxDecoder, s: VaStep, data: [u8]) -> u64 needs { Dx } f
 }
 
 /// After damaged H.264, a Radeon makes wrong pictures after the next keyframe too, even in another film or another program, and says that all is well.
-/// That ends with a picture that needs another one, if it's as large. So it's given some grey ones before a keyframe, which nobody sees.
+/// That mostly ends with a picture that needs another one, if it's as large. So it's given some grey ones before a keyframe, which nobody sees.
 /// The last of those is a keyframe again: its driver would count the one before that among those of the film.
+/// With a single one that needs another, a picture was still wrong after 44 of 480 films that were damaged on purpose, and with ten after 2 of 640.
 fn DxDecoder.clean(mut d: DxDecoder) needs { Dx } {
     let own = std.mem.replace(mut d.h264, angiogram.h264.headers())
     // If this goes wrong, the film is no worse off than without it.

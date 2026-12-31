@@ -322,8 +322,11 @@ fn DxBits.finish(mut b: DxBits, mut to: Vec<u8>) {
     for v in b.d { if zeros == 2 && v < 4 { to.push(3); zeros = 0 }; to.push(v); zeros = if v == 0 { zeros + 1 } else { 0 } }
 }
 
-/// An H.264 film with three grey pictures of so many squares: a keyframe, one that's the same again, and another keyframe.
-fn dx_grey(across: u64, down: u64) -> [Vec<u8>; 3] {
+/// So many grey pictures are made from the one before.
+priv const GREY: u64 = 10
+
+/// An H.264 film with grey pictures of so many squares: a keyframe, some that are the same again, and another keyframe.
+fn dx_grey(across: u64, down: u64) -> Vec<Vec<u8>> {
     let one: Vec<u8> = []
     let b = DxBits {}
     // The main profile, at level 5.2.
@@ -354,14 +357,19 @@ fn dx_grey(across: u64, down: u64) -> [Vec<u8>; 3] {
     // Each square is like those around it, and the first is grey.
     for _ in 0..across * down { b.put(0x27, 8) }
     b.finish(mut one)
-    let two: Vec<u8> = []
-    let b = DxBits {}
-    b.put(0x41, 8)
-    for v in [0u64, 5, 0] { b.number(v) }
-    b.put(1, 4)
-    b.put(2, 4)
-    b.put(0, 3)
-    for v in [0u64, 1, across * down] { b.number(v) }
-    b.finish(mut two)
-    [one.clone(), two, one]
+    let all: Vec<Vec<u8>> = [one.clone()]
+    for i in 1..GREY + 1 {
+        let next: Vec<u8> = []
+        let b = DxBits {}
+        b.put(0x41, 8)
+        for v in [0u64, 5, 0] { b.number(v) }
+        b.put(i % 16, 4)
+        b.put(i * 2 % 16, 4)
+        b.put(0, 3)
+        for v in [0u64, 1, across * down] { b.number(v) }
+        b.finish(mut next)
+        all.push(next)
+    }
+    all.push(one)
+    all
 }

@@ -17,7 +17,7 @@ test "the grey film is right for each size" {
                 for v in p.u { assert v == 128 }
                 for v in p.v { assert v == 128 }
             }
-            assert count == 3
+            assert count == 12
         }
     }
 }
