@@ -24,6 +24,7 @@ For Windows, `test/nvidia/build-windows DIR` makes that driver from WSL, and `de
 
 ```sh
 NVFAKE_CARDS=1 WSLENV=NVFAKE_CARDS ./encode.exe out.h264 < in.y4m
+test/nvidia/check_windows.py DIR build/linux build/driver   # all of it, compared with Linux
 ```
 
 `test/va` has the same for VA-API. It also wants `card` from there in `build/linux`, a program that tries real cards too:
