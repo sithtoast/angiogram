@@ -62,7 +62,7 @@ halves() {
     done
 }
 # vc1: the same for VC-1, which no encoder here makes. test/vc1 has made-up streams with every kind of block at random.
-# FFmpeg doesn't keep to the standard with some settings, so they aren't in those: see the README.
+# FFmpeg doesn't keep to the standard with some settings, so they aren't in those: see docs/decoding.md.
 vc1() {
     for f in "$root"/test/vc1/*.vc1; do
         "$work/decode" <"$f" 2>/dev/null | ffmpeg -v error -i - -f framemd5 - | grep -v '^#' | awk '{ print $NF }' >"$work/vc1.ours"

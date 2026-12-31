@@ -6,7 +6,7 @@ What's new in each version of Angiogram, newest first. **Breaking** marks what p
 
 - New: on Windows, graphics cards decode H.264, HEVC, VP9 and AV1 through Direct3D 11, the last three with 8 and 10 bits. `open_decoder` and `open_either` use them by themselves, and `find_chips` lists the cards.
   - Interlaced H.264, and all that a chip can't do, is still decoded here. Programs also start without a graphics card or its driver.
-  - Tried with a Radeon RX 7900 XTX and Intel's Arrow Lake: 58 made films and 930 samples. NVIDIA's weren't tried. The [README](README.md#on-windows) says what to watch for, such as a Radeon that decodes three films in AV1 at once.
+  - Tried with a Radeon RX 7900 XTX and Intel's Arrow Lake: 58 made films and 930 samples. NVIDIA's weren't tried. [Video chips](docs/chips.md#windows) says what to watch for, such as a Radeon that decodes three films in AV1 at once.
 - New: `reuse` hands back a picture, so that a later one gets its memory.
 - Faster: `open_either` keeps its memory when it brings pictures down to 8 bits. With both chips on Windows, AV1 in 4K with 10 bits takes about half as long as without that. On Linux, it takes 4 to 11 % less, but 11 to 17 % more in a program that keeps every picture.
 - Fixed: very short VP9 packets, such as those of 15 bytes in a small film where nothing moves, were lost with AMD's and Intel's chips on Linux. With both real chips, a grey film of 64 by 64 now gives all of its 30 pictures instead of 1.
@@ -22,7 +22,7 @@ What's new in each version of Angiogram, newest first. **Breaking** marks what p
 - New: AMD's and Intel's chips on Linux, through VA-API.
   - They encode AV1, H.264 and HEVC, as far as the driver offers them. Fedora's own drivers only have AV1. RPM Fusion has fuller ones.
   - They decode AV1 and VP9 for `open_either` and `open_decoder`.
-  - Tried with a Radeon RX 7900 XTX and Intel's Arrow Lake. The [README](README.md) says what each of them did.
+  - Tried with a Radeon RX 7900 XTX and Intel's Arrow Lake. [Video chips](docs/chips.md#what-was-tried) says what each of them did.
 - New: a Mac's chip decodes AV1, from the M3 on. `open_either(.Av1)` uses it by itself. On older Macs the decoder here goes on doing it.
 - New: `open_either(.Av1, raw: true)` and `take_raw` give a Mac's pictures without copying them.
 - New: pictures that are on the graphics card already, such as a screen, can be encoded without a copy in the computer's memory: `add_shared`, `push_shared` and `drop_shared`. That's for AMD's and Intel's chips.
