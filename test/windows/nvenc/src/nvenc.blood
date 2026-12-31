@@ -1,0 +1,319 @@
+/// Tries NVIDIA's encoder on Windows with a real card, and adds what came out to report.txt where it was started:
+///
+///   nvenc cards                 which graphics cards there are, and what they can do
+///   nvenc h264|hevc|av1         encodes test pictures with each NVIDIA card, and looks at what comes out
+///   nvenc pretend h264|hevc|av1 the same with the made-up driver, whose HEVC and AV1 can't be decoded
+///
+/// It draws its pictures itself, reads nothing, and sends nothing anywhere. Each line is written at once, so if a driver takes the program
+/// down with it, the last line says what it was at. If what comes out is wrong, its beginning is kept in a file whose name begins with "bad".
+namespace angiogram.nvenc
+
+fn say(s: str) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+    try {
+        let f = std.sys.Fs.open("report.txt", std.sys.OpenHow.Append)?
+        defer std.sys.Fs.close_quiet(move f)
+        std.sys.Fs.write_all(f, "$s\r\n")?
+    } catch { std.sys.IoError { .. } => () }
+}
+fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 }
+fn hundredths(v: u64) -> str { "${v / 100}.${v / 10 % 10}${v % 10}" }
+fn ms(us: u64) -> str { "${hundredths((us + 5) / 10)} ms" }
+fn middle(v: Vec<u64>) -> u64 { if v.is_empty() { return 0 }; let s = v.clone(); s.sort(); s[s.len() / 2] }
+
+/// What one kind of video is tried with.
+@derive(Copy)
+struct Job { codec: angiogram.Codec, card: u64, pretend: bool }
+
+fn Job.name(j: Job) -> str { match j.codec { .H264 => "H.264", .Hevc => "HEVC", _ => "AV1" } }
+/// Whether what comes out can be decoded again.
+fn Job.real(j: Job) -> bool { !j.pretend || j.codec == .H264 }
+
+/// A test picture: a slope that moves, an edge that goes across, and some noise that stays. Each of the two colours has a slope of its own, so
+/// that it's seen if they're swapped, or somewhere else.
+fn drawn(w: u64, h: u64, n: u64, noise: u64 = 6) -> Vec<u8> {
+    let d: Vec<u8> = Vec.filled(w * h * 3 / 2, 0)
+    let x0 = n * 6 % w
+    let r: u64 = if noise > 6 { n * 7919 + 1 } else { 7 }
+    for y in 0..h {
+        let edge = y > h / 4 && y < h / 2
+        for x in 0..w {
+            r = (r * 1103515245 + 12345) % 2147483648
+            let v = 30 + (x + y + n * 2) / 4 % 120 + r / 65536 % noise
+            d[y * w + x] = (if edge && x >= x0 && x < x0 + w / 8 { 235 } else { v }).to_u8()
+        }
+    }
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            d[(h + y) * w + x * 2] = (60 + 120 * x / (w / 2)).to_u8()
+            d[(h + y) * w + x * 2 + 1] = (190 - 120 * y / (h / 2)).to_u8()
+        }
+    }
+    d
+}
+
+/// What came out, and how long it took to hand over each picture and to get each packet.
+struct Tried { packets: Vec<angiogram.Packet>, handed: Vec<u64>, waited: Vec<u64>, all: u64, missing: u64 }
+
+fn Tried.bytes(t: Tried, from: u64 = 0) -> u64 { let n: u64 = 0; for i in from..t.packets.len() { n += t.packets[i].data.len() }; n }
+
+/// Encodes `count` pictures, and goes round in those that are given. `key` is one that has to be a keyframe, or 0.
+fn encoded(o: angiogram.Options, pictures: Vec<Vec<u8>>, count: u64, key: u64 = 0) -> Tried needs { angiogram.Chip, std.sys.Clock } fails { angiogram.Error } {
+    let e = angiogram.open_encoder(o)?
+    defer e.close()
+    let t = Tried { packets: [], handed: [], waited: [], all: 0, missing: 0 }
+    let begun: Vec<u64> = []
+    let first = now()
+    for n in 0..count {
+        begun.push(now())
+        let at = n.to_i64() * 1500
+        if key != 0 && n == key { e.push_key(pictures[n % pictures.len()], at)? } else { e.push(pictures[n % pictures.len()], at)? }
+        t.handed.push(now() - begun[n])
+        while e.take()? is .Some(p) { t.waited.push(now() - begun[(p.at / 1500).to_u64()]); t.packets.push(move p) }
+    }
+    e.finish()?
+    while e.take()? is .Some(p) { t.packets.push(move p) }
+    t.all = now() - first
+    t.missing = e.missing()
+    t
+}
+
+/// The decoders here, one of which gets the packets.
+struct Reader { codec: angiogram.Codec, at: u64, over: bool, av1: angiogram.av1.Decoder, h264: angiogram.h264.Decoder, hevc: angiogram.h265.Decoder, room: angiogram.h264.Picture }
+
+fn reader(codec: angiogram.Codec) -> Reader { Reader { codec, at: 0, over: false, av1: angiogram.av1.decoder(2, 2), h264: angiogram.h264.decoder(), hevc: angiogram.h265.decoder(), room: angiogram.h264.Picture {} } }
+
+/// The next picture: its brightness, and then one colour after the other. It gives back how large it is.
+fn Reader.next(mut r: Reader, packets: Vec<angiogram.Packet>, mut out: Vec<u8>) -> Option<(u64, u64)> needs { std.tasks.Tasks } {
+    out.clear()
+    loop {
+        match r.codec {
+            .Av1 => if r.av1.exactly(mut out) is .Some((w, h, _)) { return .Some((w, h)) },
+            .H264 => if r.h264.picture(mut r.room) is .Some(_) {
+                out.push_bytes(r.room.y)
+                out.push_bytes(r.room.u)
+                out.push_bytes(r.room.v)
+                return .Some((r.room.w, r.room.h))
+            },
+            _ => if r.hevc.exactly(mut out) { return if r.hevc.look() is .Some(l) { .Some((l.w, l.h)) } else { .None } },
+        }
+        if r.over { return .None }
+        if r.at == packets.len() {
+            r.over = true
+            match r.codec { .Av1 => r.av1.end(), .H264 => r.h264.end(), _ => r.hevc.end() }
+            continue
+        }
+        let d = packets[r.at].data.view_range(0, packets[r.at].data.len())
+        r.at += 1
+        if r.codec == .Av1 { r.av1.decode(d, 0); continue }
+        for part in parts_of(d) { let (from, to) = part; if r.codec == .H264 { r.h264.decode_part(d[from..to], r.at) } else { r.hevc.decode_part(d[from..to], r.at) } }
+    }
+}
+
+/// Where the parts of H.264 and HEVC are, between their marks.
+fn parts_of(d: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 3 <= d.len() {
+        if d[i + 2] > 1 { i += 3; continue }
+        if d[i] != 0 || d[i + 1] != 0 || d[i + 2] != 1 { i += 1; continue }
+        if from > 0 { let to = i; while to > from && d[to - 1] == 0 { to -= 1 }; out.push((from, to)) }
+        i += 3
+        from = i
+    }
+    if from > 0 { out.push((from, d.len())) }
+    out
+}
+
+/// By how much bytes are apart on average, in hundredths. Those of `b` lie `step` apart.
+fn apart(a: [u8], b: [u8], step: u64) -> u64 {
+    let sum: u64 = 0
+    for i in 0..a.len() { let v = b[i * step]; sum += (if a[i] > v { a[i] - v } else { v - a[i] }).to_u64() }
+    sum * 100 / std.num.max(a.len(), 1)
+}
+
+/// Decodes it all here, and compares it with what was drawn. It says what's wrong, or how far the worst picture is from it: brightness and both colours.
+fn compared(codec: angiogram.Codec, t: Tried, pictures: Vec<Vec<u8>>, w: u64, h: u64) -> (bool, str) needs { std.tasks.Tasks } {
+    let r = reader(codec)
+    let out: Vec<u8> = []
+    let worst: [u64; 3] = [0; 3]
+    let n: u64 = 0
+    while r.next(t.packets, mut out) is .Some(size) {
+        if size != (w, h) { let (sw, sh) = size; return (false, "decoders make it $sw by $sh instead of $w by $h") }
+        let want = pictures[n % pictures.len()].clone()
+        let part = w * h / 4
+        let far: [u64; 3] = [apart(out[..w * h], want, 1), apart(out[w * h..w * h + part], want[w * h..], 2), apart(out[w * h + part..w * h + part * 2], want[w * h + 1..], 2)]
+        for i in 0..3u64 { worst[i] = std.num.max(worst[i], far[i]) }
+        n += 1
+    }
+    if n == 0 || n != t.packets.len() { return (false, "only $n of ${t.packets.len()} can be decoded") }
+    (worst[0] < 400 && worst[1] < 200 && worst[2] < 200, "at worst off by ${hundredths(worst[0])} of 255, and its colours by ${hundredths(worst[1])} and ${hundredths(worst[2])}")
+}
+
+/// The same with the card's own decoder, which has to give just the same pictures as the one here.
+fn by_card(j: Job, t: Tried) -> (bool, str) needs { angiogram.Chip, std.tasks.Tasks } {
+    try {
+        let d = angiogram.open_decoder(j.codec, true, false, j.card)?
+        defer d.close()
+        let there: Vec<angiogram.Picture> = []
+        for p in t.packets { d.push(p.data.view_range(0, p.data.len()), p.at, p.decode_at)?; while d.take()? is .Some(one) { there.push(move one) } }
+        d.finish()
+        while d.take()? is .Some(one) { there.push(move one) }
+        if !d.uses_chip() { return (false, "the card left it to the decoder here") }
+        let r = reader(j.codec)
+        let out: Vec<u8> = []
+        let n: u64 = 0
+        let other: u64 = 0
+        while r.next(t.packets, mut out) is .Some((w, h)) {
+            if n < there.len() {
+                let p = there[n].pixels.view_range(0, there[n].pixels.len())
+                let part = w * h / 4
+                if p.len() != out.len() || p[..w * h] != out[..w * h] || apart(out[w * h..w * h + part], p[w * h..], 2) != 0 || apart(out[w * h + part..w * h + part * 2], p[w * h + 1..], 2) != 0 { other += 1 }
+            }
+            n += 1
+        }
+        (n > 0 && n == there.len() && other == 0, if n == 0 || n != there.len() { "it gave ${there.len()} of $n pictures" } else if other > 0 { "$other of $n pictures aren't the same as with the decoder here" } else { "all $n pictures are the same as with the decoder here" })
+    } catch { angiogram.Error { what, code } => (false, "$what ($code)") }
+}
+
+/// Keeps the beginning of what's wrong. It only has the pictures that were drawn here.
+fn keep(j: Job, t: Tried, what: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let d: Vec<u8> = []
+    for i in 0..std.num.min(t.packets.len(), 5) { d.push_bytes(t.packets[i].data.view_range(0, t.packets[i].data.len())) }
+    let path = "bad-$what-${j.card}.${match j.codec { .H264 => "h264", .Hevc => "hevc", _ => "obu" }}"
+    try { std.sys.Fs.write(path, d)?; say("       its beginning is in $path: please send that, too") } catch { std.sys.IoError { .. } => () }
+}
+
+fn tell(good: bool, what: str, mut bad: u64) needs { std.sys.Fs, std.sys.Stdio } { if !good { bad += 1 }; say("${if good { "ok  " } else { "BAD " }} $what") }
+
+fn options(j: Job, w: u64, h: u64) -> angiogram.Options { angiogram.Options { width: w, height: h, codec: j.codec, card: j.card, bitrate: 20000000, rate: 60, key_seconds: 600 } }
+
+/// Some test pictures.
+fn some(w: u64, h: u64, count: u64, noise: u64 = 6) -> Vec<Vec<u8>> { let all: Vec<Vec<u8>> = []; for n in 0..count { all.push(drawn(w, h, n, noise)) }; all }
+
+/// Encodes pictures in one way, and looks at all that comes out.
+fn try_one(j: Job, what: str, o: angiogram.Options, count: u64, mut bad: u64) needs { angiogram.Chip, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    say("     ${j.name()}, $what, ${o.width} by ${o.height} ...")
+    let all = some(o.width, o.height, count)
+    try {
+        let t = encoded(o, all, count)?
+        // Each has to be decoded after the one before, and no later than it's shown.
+        let turns = true
+        let moved = false
+        for i in 0..t.packets.len() {
+            if t.packets[i].decode_at > t.packets[i].at { turns = false }
+            if i > 0 { if t.packets[i].decode_at <= t.packets[i - 1].decode_at { turns = false }; if t.packets[i].at < t.packets[i - 1].at { moved = true } }
+        }
+        let whole = t.packets.len() == count && t.missing == 0 && turns && !t.packets.is_empty() && t.packets[0].key
+        let (right, how) = if t.packets.is_empty() { (false, "nothing came out") } else if j.real() { compared(j.codec, t, all, o.width, o.height) } else { (true, "not decoded") }
+        tell(whole && right, "$what, ${o.width} by ${o.height}: ${t.packets.len()} of $count pictures, $how${if turns { "" } else { ", in a wrong order" }}${if o.reorder { if moved { ", reordered" } else { ", not reordered" } } else { "" }}", mut bad)
+        if !(whole && right) { keep(j, t, "${what.split(" ")[0]}-${o.width}") }
+        else if !j.pretend { let (same, said) = by_card(j, t); tell(same, "  the card decodes it, too: $said", mut bad) }
+    } catch { angiogram.Error { what: why, code } => tell(false, "$what, ${o.width} by ${o.height}: $why ($code)", mut bad) }
+}
+
+fn try_card(j: Job, mut bad: u64) needs { angiogram.Chip, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    try_one(j, "plain", options(j, 1920, 1080), 30, mut bad)
+    // Neither side is a multiple of 16.
+    try_one(j, "uneven", options(j, 1366, 770), 30, mut bad)
+    try_one(j, "large", options(j, 3840, 2160), 8, mut bad)
+    try_one(j, "live", angiogram.Options { live: true, ..options(j, 1280, 720) }, 60, mut bad)
+    try_one(j, "older colours", angiogram.Options { colors: .Sd, ..options(j, 720, 480) }, 20, mut bad)
+    if j.codec != .Av1 { try_one(j, "reorder", angiogram.Options { reorder: true, ..options(j, 1280, 720) }, 60, mut bad) }
+
+    if j.codec == .H264 {
+        say("     dots that aren't square ...")
+        try {
+            let t = encoded(angiogram.Options { dot_w: 4, dot_h: 3, ..options(j, 720, 576) }, some(720, 576, 4), 4)?
+            let d = angiogram.open_decoder(.H264, false)?
+            defer d.close()
+            for p in t.packets { d.push(p.data.view_range(0, p.data.len()), p.at, p.decode_at)? }
+            d.finish()
+            let shape: (u64, u64) = (0, 0)
+            while d.take()? is .Some(p) { shape = (p.dot_w, p.dot_h) }
+            let (dw, dh) = shape
+            tell(shape == (4, 3), "dots of 4 to 3: decoders see $dw to $dh", mut bad)
+        } catch { angiogram.Error { what, code } => tell(false, "dots of 4 to 3: $what ($code)", mut bad) }
+    }
+
+    say("     a keyframe when it's asked for ...")
+    try {
+        let t = encoded(options(j, 1280, 720), some(1280, 720, 8), 60, 40)?
+        let keys: Vec<i64> = []
+        for p in t.packets { if p.key { keys.push(p.at / 1500) } }
+        tell(keys == [0i64, 40], "keyframes at $keys, and they should be at [0, 40]", mut bad)
+    } catch { angiogram.Error { what, code } => tell(false, "a keyframe: $what ($code)", mut bad) }
+
+    // Noise takes all the bits that there are.
+    say("     bitrates ...")
+    let noisy = some(1920, 1080, 16, 60)
+    for mbit in [4u64, 20] {
+        try {
+            let t = encoded(angiogram.Options { bitrate: mbit * 1000000, key_seconds: 2, ..options(j, 1920, 1080) }, noisy, 300)?
+            // The first second may have more.
+            let got = if t.packets.len() == 300 { t.bytes(60) * 8 / 4 / 10000 } else { 0 }
+            tell(j.pretend || got >= mbit * 50 && got <= mbit * 150, "asked for $mbit Mbit a second, and got ${hundredths(got)}", mut bad)
+        } catch { angiogram.Error { what, code } => tell(false, "$mbit Mbit a second: $what ($code)", mut bad) }
+    }
+
+    say("     how fast it is ...")
+    for size in [(1920u64, 1080u64), (3840, 2160)] {
+        let (w, h) = size
+        let all = some(w, h, 8)
+        for live in [false, true] {
+            try {
+                let t = encoded(angiogram.Options { live, ..options(j, w, h) }, all, 240)?
+                say("       $w by $h${if live { ", live" } else { "" }}: ${240000000 / std.num.max(t.all, 1)} pictures a second; ${ms(middle(t.handed))} to hand one over, and there ${ms(middle(t.waited))} after that")
+            } catch { angiogram.Error { what, code } => tell(false, "$w by $h${if live { ", live" } else { "" }}: $what ($code)", mut bad) }
+        }
+    }
+
+    say("     beginning and ending, 20 times ...")
+    try {
+        for i in 0..20u64 {
+            let e = angiogram.open_encoder(options(j, 640, 360))?
+            defer e.close()
+            // Some end without a picture, and some with pictures under way.
+            for n in 0..i % 5 { e.push(noisy[0][..640 * 360 * 3 / 2], n.to_i64() * 1500)? }
+        }
+        tell(true, "it can be begun and ended again and again", mut bad)
+    } catch { angiogram.Error { what, code } => tell(false, "beginning again: $what ($code)", mut bad) }
+
+    let open = Vec.new_linear<angiogram.Encoder>()
+    let why = ""
+    while open.len() < 10 && why == "" { try { open.push_linear(angiogram.open_encoder(options(j, 1280, 720))?) } catch { angiogram.Error { what, code } => { why = "$what ($code)" } } }
+    say("       ${open.len()} at once${if why == "" { ", and I didn't try more" } else { ", and then: $why" }}")
+    Vec.drain_with(move open) { move e => angiogram.Encoder.close(move e) }
+}
+
+fn listed(all: Vec<angiogram.Codec>) -> str {
+    let s = ""
+    for c in all { let n = match c { .H264 => "H.264", .Hevc => "HEVC", .Av1 => "AV1", .Vp9 => "VP9", _ => "?" }; s = if s == "" { n.clone() } else { "$s, $n" } }
+    if s == "" { "nothing" } else { s }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let pretend = args.len() == 2 && args[0] == "pretend"
+    let what = if args.is_empty() { "" } else { args[args.len() - 1].clone() }
+    if what != "cards" && what != "h264" && what != "hevc" && what != "av1" { std.sys.Stdio.eprintln("usage: nvenc cards|h264|hevc|av1"); return 2 }
+    let bad: u64 = 0
+    provide { angiogram.Chip, std.tasks.PoolTasks } {
+        let all = try { angiogram.find_chips()? } catch { angiogram.Error { what: why, code } => { say("BAD  $why ($code)"); return 1 } }
+        if what == "cards" {
+            for c in all { say("card ${c.card}: ${c.name}, decodes ${listed(c.decodes)}, encodes ${listed(c.encodes)}${if c.trouble == "" { "" } else { " (${c.trouble})" }}") }
+            return 0
+        }
+        let codec: angiogram.Codec = match what { "h264" => .H264, "hevc" => .Hevc, _ => .Av1 }
+        let any = false
+        for c in all {
+            let j = Job { codec, card: c.card, pretend }
+            if c.encodes.contains(codec) { any = true; say("\r\n${j.name()} with card ${c.card}, ${c.name}"); try_card(j, mut bad) }
+            else if !c.encodes.is_empty() { any = true; say("\r\n${j.name()}: card ${c.card}, ${c.name}, has no encoder for it") }
+        }
+        if !any { say("${match codec { .H264 => "H.264", .Hevc => "HEVC", _ => "AV1" }}: no graphics card here can encode"); return 1 }
+        if bad > 0 { say("     $bad things went wrong") }
+    }
+    if bad == 0 { 0 } else { 1 }
+}

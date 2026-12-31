@@ -20,4 +20,4 @@ part() { n=$1; shift; "$cc" -shared -O2 -Wall -Wno-unused-value -Wno-deprecated-
 part 1 -ldxgi -o nvcuda.dll
 part 3 nvcuda.lib -o nvEncodeAPI64.dll
 export BLOOD_CC="$cc" WSLENV="${WSLENV:-}:BLOOD_CC/p"
-for p in decode encode; do "$tools/blood/bin/blood.exe" build angiogram.examples.$p.main -o $p.exe </dev/null; done
+for p in examples.decode examples.encode nvenc; do "$tools/blood/bin/blood.exe" build angiogram.$p.main -o ${p#examples.}.exe </dev/null; done

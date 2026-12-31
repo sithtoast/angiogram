@@ -98,6 +98,10 @@ try:
     for say, want in [("", "encodes: H264 Hevc"), ("newchip", "encodes: H264 Hevc Av1"), ("noencoder", "encodes: (it has no encoder)")]:
         out, said, code, log, _ = windows("decode", "chip", say=say); text = out.decode().replace("\r", "").replace("Codec.", "")
         check(code == 0 and text.strip().endswith(want) and not misused(log), f"the chip says what it can do{say and ' with ' + repr(say)}", f"{code} {text} {said} {misused(log)[:3]}")
+    # The program for people with a real card, whose report goes to where it's started.
+    for codec, lines in (("h264", 11), ("hevc", 10), ("av1", 9)):
+        _, said, code, log, _ = windows("nvenc", "pretend", codec, say="newchip")
+        check(code == 0 and said.count("ok   ") == lines and "BAD" not in said and not misused(log), f"the program for real cards goes through with {codec}", f"{code} {[l for l in said.splitlines() if 'BAD' in l][:3]} {misused(log)[:3]}")
 finally:
     if LINUX: subprocess.run(["docker", "rm", "-f", NAME], capture_output=True)
     subprocess.run(["rm", "-rf", W])
