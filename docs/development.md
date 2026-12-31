@@ -20,6 +20,12 @@ test/nvidia/build CC aarch64 build/driver       # or x86_64
 test/nvidia/check.py arm64 build/linux build/driver   # with `decode` and `encode` for Linux in build/linux
 ```
 
+For Windows, `test/nvidia/build-windows DIR` makes that driver from WSL, and `decode` and `encode` that take it, in a folder on a Windows drive. The top of it says what it needs. Only these two do: Angiogram itself takes NVIDIA's driver from nowhere but Windows' own folder. `NVFAKE_CARDS` says which graphics cards are to be NVIDIA's:
+
+```sh
+NVFAKE_CARDS=1 WSLENV=NVFAKE_CARDS ./encode.exe out.h264 < in.y4m
+```
+
 `test/va` has the same for VA-API. It also wants `card` from there in `build/linux`, a program that tries real cards too:
 
 ```

@@ -1,0 +1,23 @@
+#!/bin/sh
+# Builds the made-up driver for Windows, and programs that take it, from WSL with Blood's Windows compiler.
+# Usage: test/nvidia/build-windows DIR     DIR is on a Windows drive
+# It needs BLOOD_TOOLS, a folder with Blood 0.0.22 in blood/ and Clang in llvm/, and Visual Studio's C++ Build Tools with a Windows SDK.
+#
+# Angiogram only takes NVIDIA's driver from Windows's own folder, where nothing made up belongs. So these programs are built from a copy
+# that also looks next to the program. Don't give them to anyone.
+set -eu
+cd "$(dirname "$0")/../.."
+dir=$1
+tools=${BLOOD_TOOLS:?where are blood/ and llvm/?}
+cc=$tools/llvm/bin/clang.exe
+mkdir -p "$dir"
+rsync -rt --delete --exclude=.git --exclude=.blood --exclude='*.exe' --exclude='*.dll' package.blood workspace.blood src lib examples test "$dir/"
+cd "$dir"
+own='open_windows_library(wide, 0, 2048)'
+[ "$(grep -cF "$own" src/nvidia.blood)" = 1 ] || { echo "build-windows: src/nvidia.blood loads the driver in another way now" >&2; exit 1; }
+sed -i 's/open_windows_library(wide, 0, 2048)/open_windows_library(wide, 0, 0)/' src/nvidia.blood
+part() { n=$1; shift; "$cc" -shared -O2 -Wall -Wno-unused-value -Wno-deprecated-declarations -DPART=$n test/nvidia/driver.c "$@"; }
+part 1 -ldxgi -o nvcuda.dll
+part 3 nvcuda.lib -o nvEncodeAPI64.dll
+export BLOOD_CC="$cc" WSLENV="${WSLENV:-}:BLOOD_CC/p"
+for p in decode encode; do "$tools/blood/bin/blood.exe" build angiogram.examples.$p.main -o $p.exe </dev/null; done
