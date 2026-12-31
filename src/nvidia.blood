@@ -12,7 +12,7 @@ priv struct ReaderWish {
     header: std.ffi.CFn<Callback>, coded: std.ffi.CFn<Callback>, shown: std.ffi.CFn<Callback>, rest: [u64; 8],
 }
 
-/// The calls to NVIDIA's driver, and to Linux for memory and libraries. Programs `provide` `Chip`, which has this in it.
+/// The calls to NVIDIA's driver, and to Linux or Windows for memory and libraries. Programs `provide` `Chip`, which has this in it.
 ///
 /// Everything that's called `at`, `about` or `list` is an address. Of the driver's calls, those that answer a number give 0 if it went well.
 pub shareable extern service Nvidia {
@@ -22,37 +22,47 @@ pub shareable extern service Nvidia {
     /// `name` is an address.
     @target(os: "linux")
     priv fn find_in(library: u64, name: u64) -> u64 = "dlsym"
-    @target(os: "linux")
+    /// The same on Windows. There, `how` is 2048, to look for it only among Windows's own.
+    @target(os: "windows")
+    priv fn open_windows_library(@ptr name: [u16], none: u64, how: u32) -> u64 = "LoadLibraryExW"
+    @target(os: "windows")
+    priv fn find_in_windows(library: u64, name: u64) -> u64 = "GetProcAddress"
+    @target(os: "linux", os: "windows")
     priv fn room(count: u64, size: u64) -> u64 = "calloc"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn give_back(at: u64) = "free"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn write(to: u64, @ptr bytes: [u8], n: u64) -> u64 = "memcpy"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn read(@ptr mut out: [u8], from: u64, n: u64) -> u64 = "memcpy"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn copy(to: u64, from: u64, n: u64) -> u64 = "memcpy"
     // The tables in lib/calls.c.
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn table() -> u64 = "angiogram_nvidia_table"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn encoder_table() -> u64 = "angiogram_nvidia_encoder_table"
 
     // The chip and its memory.
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn begin(flags: u32) -> i32 = "angiogram_cuInit"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn device(mut d: i32, number: i32) -> i32 = "angiogram_cuDeviceGet"
-    @target(os: "linux")
+    @target(os: "windows")
+    priv fn device_count(mut count: i32) -> i32 = "angiogram_cuDeviceGetCount"
+    /// The 8 bytes that Windows knows the card by, and which one it is of several that work as one.
+    @target(os: "windows")
+    priv fn device_place(@ptr mut out: [u8], mut which: u32, d: i32) -> i32 = "angiogram_cuDeviceGetLuid"
+    @target(os: "linux", os: "windows")
     priv fn device_name(@ptr mut out: [u8], n: i32, d: i32) -> i32 = "angiogram_cuDeviceGetName"
     /// All in one program share this, and it's counted how often it's wanted.
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn keep_context(mut context: u64, d: i32) -> i32 = "angiogram_cuDevicePrimaryCtxRetain"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn drop_context(d: i32) -> i32 = "angiogram_cuDevicePrimaryCtxRelease"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn enter(context: u64) -> i32 = "angiogram_cuCtxPushCurrent_v2"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn leave(mut context: u64) -> i32 = "angiogram_cuCtxPopCurrent_v2"
     /// Memory that the chip can write to by itself.
     @target(os: "linux")
@@ -92,52 +102,52 @@ pub shareable extern service Nvidia {
     priv fn shown_address() -> std.ffi.CFn<Callback>
 
     // Encoding.
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn newest(mut version: u32) -> i32 = "angiogram_NvEncodeAPIGetMaxSupportedVersion"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn encoder_list(list: u64) -> i32 = "angiogram_NvEncodeAPICreateInstance"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn new_encoder(about: u64, mut encoder: u64) -> i32 = "angiogram_nvEncOpenEncodeSessionEx"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn kind_count(encoder: u64, mut count: u32) -> i32 = "angiogram_nvEncGetEncodeGUIDCount"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn kinds(encoder: u64, @ptr mut all: [u8], room: u32, mut count: u32) -> i32 = "angiogram_nvEncGetEncodeGUIDs"
     // A kind of video and a preset are numbers of 16 bytes, which are handed over like two of 8.
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn can_encode(encoder: u64, kind: u64, kind_2: u64, about: u64, mut answer: i32) -> i32 = "angiogram_nvEncGetEncodeCaps"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn preset(encoder: u64, kind: u64, kind_2: u64, preset: u64, preset_2: u64, tuning: u32, about: u64) -> i32 = "angiogram_nvEncGetEncodePresetConfigEx"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn set_up(encoder: u64, about: u64) -> i32 = "angiogram_nvEncInitializeEncoder"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn new_input(encoder: u64, about: u64) -> i32 = "angiogram_nvEncCreateInputBuffer"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn end_input(encoder: u64, input: u64) -> i32 = "angiogram_nvEncDestroyInputBuffer"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn new_output(encoder: u64, about: u64) -> i32 = "angiogram_nvEncCreateBitstreamBuffer"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn end_output(encoder: u64, output: u64) -> i32 = "angiogram_nvEncDestroyBitstreamBuffer"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn open_input(encoder: u64, about: u64) -> i32 = "angiogram_nvEncLockInputBuffer"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn close_input(encoder: u64, input: u64) -> i32 = "angiogram_nvEncUnlockInputBuffer"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn encode(encoder: u64, about: u64) -> i32 = "angiogram_nvEncEncodePicture"
     /// Waits for the picture.
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn open_output(encoder: u64, about: u64) -> i32 = "angiogram_nvEncLockBitstream"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn close_output(encoder: u64, output: u64) -> i32 = "angiogram_nvEncUnlockBitstream"
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn end_encoder(encoder: u64) -> i32 = "angiogram_nvEncDestroyEncoder"
     /// The address of what the driver says about the last mistake, or 0.
-    @target(os: "linux")
+    @target(os: "linux", os: "windows")
     priv fn mistake(encoder: u64) -> u64 = "angiogram_nvEncGetLastErrorString"
 }
 
 // Numbers in memory that the driver reads and writes.
 priv fn put_u32(at: u64, v: u32) needs { Nvidia } {
-    if !(std.os.target() is .Linux) { return }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return }
     let _ = Nvidia.write(at, [(v & 255).to_u8(), ((v >> 8) & 255).to_u8(), ((v >> 16) & 255).to_u8(), (v >> 24).to_u8()], 4)
 }
 priv fn put_u64(at: u64, v: u64) needs { Nvidia } {
@@ -150,7 +160,7 @@ priv fn put_i64(at: u64, v: i64) needs { Nvidia } {
     put_u32(at + 4, ((v >> 32) & 4294967295).to_u32())
 }
 priv fn get_u32(at: u64) -> u32 needs { Nvidia } {
-    if !(std.os.target() is .Linux) { return 0 }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return 0 }
     let raw: [u8; 4] = [0; 4]
     let _ = Nvidia.read(mut raw, at, 4)
     raw[0].to_u32() | raw[1].to_u32() << 8 | raw[2].to_u32() << 16 | raw[3].to_u32() << 24
@@ -161,7 +171,7 @@ priv fn get_i64(at: u64) -> i64 needs { Nvidia } { get_i32(at + 4).to_i64() << 3
 
 /// The text at `at`, up to the 0 that ends it.
 priv fn text_at(at: u64) -> str needs { Nvidia } {
-    if !(std.os.target() is .Linux) || at == 0 { return "" }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) || at == 0 { return "" }
     let all: Vec<u8> = []
     while all.len() < 200 {
         let one: [u8; 1] = [0]
@@ -176,7 +186,7 @@ priv fn text_at(at: u64) -> str needs { Nvidia } {
 ///
 /// It does the same each time, and only once if it went well.
 priv fn nvidia_find() needs { Nvidia } fails { Error } {
-    if !(std.os.target() is .Linux) { fail Error { what: "there's no video chip here that can be used" } }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { fail Error { what: "there's no video chip here that can be used" } }
     let table = Nvidia.table()
     let list = Nvidia.encoder_table()
     // The last one to be found says that all are.
@@ -184,16 +194,28 @@ priv fn nvidia_find() needs { Nvidia } fails { Error } {
     while get_u64(last + 16) != 0 { last += 16 }
     if found_at(last) { return }
     let libraries: Vec<u64> = []
-    for name in [c"libcuda.so.1", c"libnvcuvid.so.1", c"libnvidia-encode.so.1"] {
-        let l = Nvidia.open_library(name, 2)
-        if l == 0 { fail Error { what: "NVIDIA's driver isn't there: ${name.to_str() ?? "a library"} is missing" } }
-        libraries.push(l)
+    if std.os.target() is .Linux {
+        for name in [c"libcuda.so.1", c"libnvcuvid.so.1", c"libnvidia-encode.so.1"] {
+            let l = Nvidia.open_library(name, 2)
+            if l == 0 { fail Error { what: "NVIDIA's driver isn't there: ${name.to_str() ?? "a library"} is missing" } }
+            libraries.push(l)
+        }
+    }
+    if std.os.target() is .Windows {
+        for name in ["nvcuda.dll", "nvEncodeAPI64.dll"] {
+            let wide: Vec<u16> = []
+            for b in std.bytes.of_str(name) { wide.push(b.to_u16()) }
+            wide.push(0)
+            let l = Nvidia.open_windows_library(wide, 0, 2048)
+            if l == 0 { fail Error { what: "NVIDIA's driver isn't there: $name is missing" } }
+            libraries.push(l)
+        }
     }
     let row = table
     while get_u64(row) != 0 {
         let name = get_u64(row)
         let place: u64 = 0
-        for l in libraries { if place == 0 { place = Nvidia.find_in(l, name) } }
+        for l in libraries { if place == 0 { place = nvidia_found(l, name) } }
         if place == 0 { fail Error { what: "NVIDIA's driver is too old: it has no ${text_at(name)}" } }
         put_u64(row + 8, place)
         row += 16
@@ -217,9 +239,16 @@ priv fn nvidia_find() needs { Nvidia } fails { Error } {
     if made != 0 || missing { fail Error { what: "NVIDIA's driver has no encoder that can be used", code: made } }
 }
 
+/// The address of the function whose name is at `name`, or 0.
+priv fn nvidia_found(library: u64, name: u64) -> u64 needs { Nvidia } {
+    if std.os.target() is .Linux { return Nvidia.find_in(library, name) }
+    if std.os.target() is .Windows { return Nvidia.find_in_windows(library, name) }
+    0
+}
+
 /// Whether the function of this row was found.
 priv fn found_at(row: u64) -> bool needs { Nvidia } {
-    if !(std.os.target() is .Linux) { return false }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return false }
     get_u64(row + 8) != 0
 }
 
@@ -233,14 +262,12 @@ priv const FIRST_VERSION: u32 = 1895890955
 @derive(Copy)
 struct NvidiaLink { context: u64, device: i32 }
 
-/// The first NVIDIA chip there is.
-priv fn nvidia_link() -> NvidiaLink needs { Nvidia } fails { Error } {
-    nvidia_find()?
-    if !(std.os.target() is .Linux) { fail Error { what: "this needs Linux" } }
-    let begun = Nvidia.begin(0)
-    if begun != 0 { fail Error { what: "NVIDIA's driver doesn't start: ${nvidia_says(begun)}", code: begun } }
+/// The first NVIDIA chip there is, or another one by the driver's own number.
+priv fn nvidia_link(number: i32 = 0) -> NvidiaLink needs { Nvidia } fails { Error } {
+    nvidia_begin()?
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { fail Error { what: "this needs Linux or Windows" } }
     let device: i32 = 0
-    let got = Nvidia.device(mut device, 0)
+    let got = Nvidia.device(mut device, number)
     if got != 0 { fail Error { what: "there's no NVIDIA chip: ${nvidia_says(got)}", code: got } }
     let context: u64 = 0
     let kept = Nvidia.keep_context(mut context, device)
@@ -248,25 +275,52 @@ priv fn nvidia_link() -> NvidiaLink needs { Nvidia } fails { Error } {
     NvidiaLink { context, device }
 }
 
+/// Finds the driver, and has it start.
+priv fn nvidia_begin() needs { Nvidia } fails { Error } {
+    nvidia_find()?
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { fail Error { what: "this needs Linux or Windows" } }
+    let begun = Nvidia.begin(0)
+    if begun != 0 { fail Error { what: "NVIDIA's driver doesn't start: ${nvidia_says(begun)}", code: begun } }
+}
+
+/// The driver's number for each of its chips on Windows, and the number that Windows knows that card by.
+priv fn nvidia_places() -> Vec<(i32, u64)> needs { Nvidia } fails { Error } {
+    nvidia_begin()?
+    let all: Vec<(i32, u64)> = []
+    if !(std.os.target() is .Windows) { return all }
+    let count: i32 = 0
+    let asked = Nvidia.device_count(mut count)
+    if asked != 0 { fail Error { what: "NVIDIA's driver doesn't tell which chips there are: ${nvidia_says(asked)}", code: asked } }
+    for number in 0..count {
+        let device: i32 = 0
+        if Nvidia.device(mut device, number) != 0 { continue }
+        let raw: [u8; 8] = [0; 8]
+        let which: u32 = 0
+        // One that's only for calculating has none, and isn't among Windows's graphics cards either.
+        if Nvidia.device_place(mut raw, mut which, device) == 0 { all.push((number, get64(raw, 0))) }
+    }
+    all
+}
+
 fn NvidiaLink.close(l: NvidiaLink) needs { Nvidia } {
-    if !(std.os.target() is .Linux) { return }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return }
     let _ = Nvidia.drop_context(l.device)
 }
 
 /// Has this thread work with the chip, until `leave`.
 fn NvidiaLink.enter(l: NvidiaLink) needs { Nvidia } {
-    if !(std.os.target() is .Linux) { return }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return }
     let _ = Nvidia.enter(l.context)
 }
 fn NvidiaLink.leave(l: NvidiaLink) needs { Nvidia } {
-    if !(std.os.target() is .Linux) { return }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return }
     let was: u64 = 0
     let _ = Nvidia.leave(mut was)
 }
 
 /// The chip's name.
 fn NvidiaLink.name(l: NvidiaLink) -> str needs { Nvidia } {
-    if !(std.os.target() is .Linux) { return "" }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return "" }
     let raw: [u8; 100] = [0; 100]
     if Nvidia.device_name(mut raw, 100, l.device) != 0 { return "" }
     let n: u64 = 0

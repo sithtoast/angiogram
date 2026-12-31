@@ -1,7 +1,7 @@
 /// Turns pictures into H.264, HEVC or AV1 with a video chip.
 ///
 /// This part doesn't know any chip. It looks after the order, the times and the layout. The encoding itself is done by a Mac
-/// (`mac_encoder.blood`), by an NVIDIA chip (`nvidia_encoder.blood`), or by one of AMD or Intel (`va_encoder.blood`). Another one
+/// (`mac_encoder.blood`), by an NVIDIA chip (`nvidia_encoder.blood`), or on Linux by one of AMD or Intel (`va_encoder.blood`). Another one
 /// needs a file of its own, and a line in `open_encoder` and in the functions below that hand on to it.
 namespace angiogram
 
@@ -39,7 +39,7 @@ pub struct Options {
     pub live: bool = false,
     /// Lets pictures be encoded in another order than they're shown. It looks better for the same bits, and adds delay. It does nothing for AV1.
     pub reorder: bool = false,
-    /// Which graphics card on Linux, as `find_chips` numbers them, or 0 for the first that can do it. It has to be the one that has the
+    /// Which graphics card on Linux or Windows, as `find_chips` numbers them, or 0 for the first that can do it. It has to be the one that has the
     /// pictures, for those that are `Shared`.
     pub card: u64 = 0,
 }
@@ -118,6 +118,8 @@ pub fn open_encoder(options: Options) -> Encoder needs { Chip } fails { Error } 
     let wrong: Option<Error> = .None
     if std.os.target() is .MacOs {
         try { mac.push_linear(mac_encoder(options)?) } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } }
+    } else if std.os.target() is .Windows {
+        try { nvidia.push_linear(nvidia_by_card(options)?) } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } }
     } else {
         if options.card == 0 { try { nvidia.push_linear(nvidia_encoder(options)?) } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } } }
         if nvidia.is_empty() {

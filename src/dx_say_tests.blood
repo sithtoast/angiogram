@@ -21,3 +21,10 @@ test "the grey film is right for each size" {
         }
     }
 }
+
+test "a card is found among NVIDIA's by any of its numbers" {
+    let c = DxCard { card: 2, name: "", kind: [NVIDIA_MAKER, 1, 0], places: [70, 90] }
+    assert c.nvidia([(0, 50), (1, 90)]) is .Some(1)
+    assert c.nvidia([(0, 50)]) is .None
+    assert c.nvidia([]) is .None
+}
