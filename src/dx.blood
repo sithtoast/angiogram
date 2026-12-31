@@ -150,8 +150,15 @@ priv fn dx_find() needs { Dx } fails { Error } {
     }
 }
 
-/// A graphics card, as Windows describes it. `kind` is its maker and which of theirs it is.
-struct DxCard { card: u64, name: str, kind: [u32; 3] }
+/// A graphics card, as Windows describes it. `kind` is its maker and which of theirs it is, and `places` the numbers that Windows knows it
+/// by until the computer is started again: one for each time that it has the card.
+struct DxCard { card: u64, name: str, kind: [u32; 3], places: Vec<u64> }
+
+/// The number that NVIDIA's driver has for this card, or `None` if it's none of theirs.
+fn DxCard.nvidia(c: DxCard, all: Vec<(i32, u64)>) -> Option<i32> {
+    for (number, place) in all { if c.places.contains(place) { return .Some(number) } }
+    .None
+}
 
 /// All graphics cards. Windows can have one several times, and there's always one that's only a program: those are left out.
 priv fn dx_cards() -> Vec<DxCard> needs { Dx } fails { Error } {
@@ -176,11 +183,12 @@ priv fn dx_cards() -> Vec<DxCard> needs { Dx } fails { Error } {
         if get32(d, 304) & 2 != 0 { continue }
         let kind: [u32; 3] = [get32(d, 256), get32(d, 260), get32(d, 264)]
         let again = false
-        for o in out { if o.kind == kind { again = true } }
+        let place = get64(d, 296)
+        for i in 0..out.len() { if out[i].kind == kind { again = true; out[i].places.push(place) } }
         if again { continue }
         let name: Vec<u8> = []
         for i in 0..128u64 { let c = d[i * 2]; if c == 0 && d[i * 2 + 1] == 0 { break }; name.push(if c >= 32 && c < 127 && d[i * 2 + 1] == 0 { c } else { 32 }) }
-        out.push(DxCard { card: n + 1, name: (std.bytes.to_str(name) ?? "").trim().clone(), kind })
+        out.push(DxCard { card: n + 1, name: (std.bytes.to_str(name) ?? "").trim().clone(), kind, places: [place] })
     }
     out
 }

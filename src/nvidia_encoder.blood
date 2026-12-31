@@ -68,11 +68,11 @@ priv fn encoder_says(code: i32) -> str {
 
 /// Begins work with the driver's encoder. Nothing is set up yet.
 priv fn nvidia_session(l: NvidiaLink, v: Versions) -> u64 needs { Nvidia } fails { Error } {
-    if !(std.os.target() is .Linux) { fail Error { what: "this needs Linux" } }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { fail Error { what: "this needs Linux or Windows" } }
     if v.all == NVIDIA_12.all {
         let newest: u32 = 0
         // As NVIDIA counts it here, that's 12.0.
-        if Nvidia.newest(mut newest) != 0 || newest < 192 { fail Error { what: "NVIDIA's driver is too old for AV1. It has to be 520 or newer" } }
+        if Nvidia.newest(mut newest) != 0 || newest < 192 { fail Error { what: "NVIDIA's driver is too old for AV1. It has to be ${if std.os.target() is .Windows { "522" } else { "520" }} or newer" } }
     }
     let wish = Nvidia.room(1, 1552)
     if wish == 0 { fail Error { what: "there's no memory left" } }
@@ -93,7 +93,7 @@ priv fn nvidia_session(l: NvidiaLink, v: Versions) -> u64 needs { Nvidia } fails
 
 /// Whether the chip has an encoder for this.
 priv fn nvidia_has(session: u64, kind: (u64, u64)) -> bool needs { Nvidia } {
-    if !(std.os.target() is .Linux) { return false }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return false }
     let count: u32 = 0
     if Nvidia.kind_count(session, mut count) != 0 || count == 0 || count > 64 { return false }
     let all = std.bytes.Bytes.zeroed(count.to_u64() * 16)
@@ -111,7 +111,7 @@ priv fn nvidia_has(session: u64, kind: (u64, u64)) -> bool needs { Nvidia } {
 
 /// What the chip says about one of the things it can do, or 0.
 priv fn nvidia_can(session: u64, v: Versions, kind: (u64, u64), what: u32) -> i32 needs { Nvidia } {
-    if !(std.os.target() is .Linux) { return 0 }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return 0 }
     let ask = Nvidia.room(1, 256)
     if ask == 0 { return 0 }
     put_u32(ask, v.first)
@@ -123,8 +123,24 @@ priv fn nvidia_can(session: u64, v: Versions, kind: (u64, u64), what: u32) -> i3
     if went != 0 { 0 } else { answer }
 }
 
-priv fn nvidia_encoder(options: Options) -> NvidiaEncoder needs { Nvidia } fails { Error } {
-    let link = nvidia_link()?
+/// With the first of Windows's graphics cards that can do this, or with the one that was asked for.
+priv fn nvidia_by_card(options: Options) -> NvidiaEncoder needs { Dx, Nvidia } fails { Error } {
+    let only = "on Windows, only NVIDIA's chips encode here"
+    let places = try { nvidia_places()? } catch { Error { what, code } => fail Error { what: "$only. And $what", code } }
+    let wrong: Option<Error> = .None
+    for c in dx_cards()? {
+        if options.card != 0 && c.card != options.card { continue }
+        if c.nvidia(places) is .Some(number) {
+            // If none can do it, the first one's reason is told.
+            try { return nvidia_encoder(options, number)? } catch { Error { what, code } => { if wrong is .None { wrong = .Some(Error { what, code }) } } }
+        } else if options.card != 0 { fail Error { what: "$only, and the ${c.name} isn't one of them" } }
+    }
+    if wrong is .Some(w) { fail w }
+    fail Error { what: if options.card != 0 { "there's no graphics card with the number ${options.card}" } else { "$only, and there's none" } }
+}
+
+priv fn nvidia_encoder(options: Options, number: i32 = 0) -> NvidiaEncoder needs { Nvidia } fails { Error } {
+    let link = nvidia_link(number)?
     let session = try { nvidia_session(link, versions_for(options.codec))? } catch { Error { what, code } => { link.close(); fail Error { what, code } } }
     let e = NvidiaEncoder { link, session, versions: versions_for(options.codec), options, into: [], out: [], sent: 0, ready: 0, read: 0, ended: false, done: [] }
     link.enter()
@@ -136,13 +152,13 @@ priv fn nvidia_encoder(options: Options) -> NvidiaEncoder needs { Nvidia } fails
 
 /// What went wrong, with what the driver says about it.
 fn NvidiaEncoder.wrong(e: NvidiaEncoder, what: str, code: i32) -> Error needs { Nvidia } {
-    if !(std.os.target() is .Linux) { return Error { what: what.clone() } }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return Error { what: what.clone() } }
     let more = text_at(Nvidia.mistake(e.session)).trim()
     Error { what: "the ${e.link.name()} $what: ${encoder_says(code)}${if more == "" { "" } else { " ($more)" }}", code }
 }
 
 fn NvidiaEncoder.set_up(mut e: NvidiaEncoder) needs { Nvidia } fails { Error } {
-    if !(std.os.target() is .Linux) { return }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return }
     let o = e.options
     let v = e.versions
     let hevc = o.codec == .Hevc
@@ -261,7 +277,7 @@ fn NvidiaEncoder.set_up(mut e: NvidiaEncoder) needs { Nvidia } fails { Error } {
 
 /// Hands over a picture, whose colours are `Nv12`.
 fn NvidiaEncoder.push(mut e: NvidiaEncoder, bright: [u8], colour: [u8], at: i64, key: bool) needs { Nvidia } fails { Error } {
-    if !(std.os.target() is .Linux) { return }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return }
     if e.ended { fail Error { what: "nothing can be pushed after `finish`" } }
     // All places are taken, so the oldest has to get out first.
     if e.sent - e.read >= NVIDIA_PLACES { let p = e.read_next()?; e.done.push(move p) }
@@ -305,14 +321,14 @@ fn NvidiaEncoder.push(mut e: NvidiaEncoder, bright: [u8], colour: [u8], at: i64,
 }
 
 priv fn nvidia_rows(from: [u8], w: u64, to: u64, far: u64) needs { Nvidia } {
-    if !(std.os.target() is .Linux) { return }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return }
     if far == w { let _ = Nvidia.write(to, from, from.len()); return }
     for y in 0..from.len() / w { let _ = Nvidia.write(to + y * far, from[y * w..(y + 1) * w], w) }
 }
 
 /// Reads the oldest one that's under way.
 fn NvidiaEncoder.read_next(mut e: NvidiaEncoder) -> Packet needs { Nvidia } fails { Error } {
-    if !(std.os.target() is .Linux) || e.read >= e.ready { fail Error { what: "the chip keeps too many pictures back" } }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) || e.read >= e.ready { fail Error { what: "the chip keeps too many pictures back" } }
     let out = e.out[e.read % NVIDIA_PLACES]
     e.link.enter()
     defer e.link.leave()
@@ -343,7 +359,7 @@ fn NvidiaEncoder.take(mut e: NvidiaEncoder) -> Option<Packet> needs { Nvidia } f
 }
 
 fn NvidiaEncoder.finish(mut e: NvidiaEncoder) needs { Nvidia } fails { Error } {
-    if !(std.os.target() is .Linux) || e.ended { return }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) || e.ended { return }
     e.ended = true
     if e.sent == 0 { return }
     e.link.enter()
@@ -362,7 +378,7 @@ fn NvidiaEncoder.finish(mut e: NvidiaEncoder) needs { Nvidia } fails { Error } {
 fn NvidiaEncoder.close(move e: NvidiaEncoder) needs { Nvidia } {
     if !e.ended { try { e.finish()? } catch { Error { .. } => () } }
     let NvidiaEncoder { link, session, into, out, .. } = move e
-    if !(std.os.target() is .Linux) { return }
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return }
     link.enter()
     for p in into { let _ = Nvidia.end_input(session, p) }
     for p in out { let _ = Nvidia.end_output(session, p) }

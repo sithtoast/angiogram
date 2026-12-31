@@ -3,14 +3,20 @@
    then. So each function here calls what a table has for it, and does nothing else. `nvidia_find` in src/nvidia.blood and
    `va_find` in src/va.blood fill the tables. Until then each function only answers 999, CUDA's "unknown", or no address.
 
-   Addresses are numbers here, as they are in Blood. A GUID, which has 16 bytes, is handed over like two numbers of 8. */
+   On Windows, only NVIDIA's part is there, and without its decoder: lib/windows.c leads to all chips that decode.
+
+   Addresses are numbers here, as they are in Blood. */
 
 /* Blood lets no package that it fetches include files from elsewhere, so these come from the compiler itself. */
 typedef __INT32_TYPE__ int32_t;
 typedef __UINT32_TYPE__ uint32_t;
 typedef __UINT64_TYPE__ uint64_t;
 
+#ifdef _WIN32
+#define HIDDEN
+#else
 #define HIDDEN __attribute__((visibility("hidden")))
+#endif
 typedef uint64_t at;
 
 /* For each function its name, or its place in the encoder's own list, and then its address. A 0 at the start ends a table. */
@@ -19,8 +25,15 @@ struct row { const void *what; void (*call)(void); };
 #define PASS(table, answer, otherwise, name, takes, gives) \
     HIDDEN answer angiogram_##name takes { answer (*f) takes = (answer (*) takes)table[name].call; return f ? f gives : otherwise; }
 
-/* Found by their names in the libraries. */
-#define NAMED(X) \
+/* Found by their names in the libraries. Which card is which can only be asked on Windows. */
+#ifdef _WIN32
+#define NAMED(X) SHARED(X) \
+    X(cuDeviceGetCount, (at a), (a)) \
+    X(cuDeviceGetLuid, (at a, at b, int32_t c), (a, b, c))
+#else
+#define NAMED(X) SHARED(X) DECODER(X)
+#endif
+#define SHARED(X) \
     X(cuInit, (uint32_t a), (a)) \
     X(cuDeviceGet, (at a, int32_t b), (a, b)) \
     X(cuDeviceGetName, (at a, int32_t b, int32_t c), (a, b, c)) \
@@ -28,6 +41,9 @@ struct row { const void *what; void (*call)(void); };
     X(cuDevicePrimaryCtxRelease, (int32_t a), (a)) \
     X(cuCtxPushCurrent_v2, (at a), (a)) \
     X(cuCtxPopCurrent_v2, (at a), (a)) \
+    X(NvEncodeAPIGetMaxSupportedVersion, (at a), (a)) \
+    X(NvEncodeAPICreateInstance, (at a), (a))
+#define DECODER(X) \
     X(cuMemAllocHost_v2, (at a, uint64_t b), (a, b)) \
     X(cuMemFreeHost, (at a), (a)) \
     X(cuMemcpy2D_v2, (at a), (a)) \
@@ -40,9 +56,7 @@ struct row { const void *what; void (*call)(void); };
     X(cuvidDecodePicture, (at a, at b), (a, b)) \
     X(cuvidGetDecodeStatus, (at a, int32_t b, at c), (a, b, c)) \
     X(cuvidMapVideoFrame64, (at a, int32_t b, at c, at d, at e), (a, b, c, d, e)) \
-    X(cuvidUnmapVideoFrame64, (at a, at b), (a, b)) \
-    X(NvEncodeAPIGetMaxSupportedVersion, (at a), (a)) \
-    X(NvEncodeAPICreateInstance, (at a), (a))
+    X(cuvidUnmapVideoFrame64, (at a, at b), (a, b))
 
 #define NAME(name, takes, gives) name,
 #define ROW(name, takes, gives) { #name, 0 },
@@ -51,11 +65,11 @@ enum { NAMED(NAME) NAMED_COUNT };
 static struct row named[] = { NAMED(ROW) { 0, 0 } };
 NAMED(CALL)
 
-/* The encoder's, with their places in its list. */
-#define LISTED(X) \
+/* The encoder's, with their places in its list. ID is for those that take GUIDs. */
+#define LISTED(X, ID) \
     X(nvEncGetEncodeGUIDCount, 16, int32_t, (at a, at b), (a, b)) \
     X(nvEncGetEncodeGUIDs, 40, int32_t, (at a, at b, uint32_t c, at d), (a, b, c, d)) \
-    X(nvEncGetEncodeCaps, 64, int32_t, (at a, uint64_t b, uint64_t c, at d, at e), (a, b, c, d, e)) \
+    ID(nvEncGetEncodeCaps, 64) \
     X(nvEncInitializeEncoder, 96, int32_t, (at a, at b), (a, b)) \
     X(nvEncCreateInputBuffer, 104, int32_t, (at a, at b), (a, b)) \
     X(nvEncDestroyInputBuffer, 112, int32_t, (at a, at b), (a, b)) \
@@ -69,18 +83,38 @@ NAMED(CALL)
     X(nvEncDestroyEncoder, 224, int32_t, (at a), (a)) \
     X(nvEncOpenEncodeSessionEx, 240, int32_t, (at a, at b), (a, b)) \
     X(nvEncGetLastErrorString, 304, at, (at a), (a)) \
-    X(nvEncGetEncodePresetConfigEx, 320, int32_t, (at a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint32_t f_, at g), (a, b, c, d, e, f_, g))
+    ID(nvEncGetEncodePresetConfigEx, 320)
 
 #define LIST_NAME(name, place, answer, takes, gives) name,
 #define LIST_ROW(name, place, answer, takes, gives) { (const void *)place, 0 },
 #define LIST_CALL(name, place, answer, takes, gives) PASS(listed, answer, sizeof(answer) == 8 ? 0 : 999, name, takes, gives)
-enum { LISTED(LIST_NAME) LISTED_COUNT };
-static struct row listed[] = { LISTED(LIST_ROW) { 0, 0 } };
-LISTED(LIST_CALL)
+#define ID_NAME(name, place) name,
+#define ID_ROW(name, place) { (const void *)place, 0 },
+#define ID_CALL(name, place)
+enum { LISTED(LIST_NAME, ID_NAME) LISTED_COUNT };
+static struct row listed[] = { LISTED(LIST_ROW, ID_ROW) { 0, 0 } };
+LISTED(LIST_CALL, ID_CALL)
+
+/* A GUID has 16 bytes, which come from Blood as two numbers of 8. Linux and Windows hand such a thing over in different ways, so the
+   compiler has to know that it's one. */
+struct id { uint64_t half[2]; };
+
+HIDDEN int32_t angiogram_nvEncGetEncodeCaps(at a, uint64_t b, uint64_t b_2, at c, at d) {
+    int32_t (*f)(at, struct id, at, at) = (int32_t (*)(at, struct id, at, at))listed[nvEncGetEncodeCaps].call;
+    struct id kind = { { b, b_2 } };
+    return f ? f(a, kind, c, d) : 999;
+}
+
+HIDDEN int32_t angiogram_nvEncGetEncodePresetConfigEx(at a, uint64_t b, uint64_t b_2, uint64_t c, uint64_t c_2, uint32_t d, at e) {
+    int32_t (*f)(at, struct id, struct id, uint32_t, at) = (int32_t (*)(at, struct id, struct id, uint32_t, at))listed[nvEncGetEncodePresetConfigEx].call;
+    struct id kind = { { b, b_2 } }, preset = { { c, c_2 } };
+    return f ? f(a, kind, preset, d, e) : 999;
+}
 
 HIDDEN at angiogram_nvidia_table(void) { return (at)named; }
 HIDDEN at angiogram_nvidia_encoder_table(void) { return (at)listed; }
 
+#ifndef _WIN32
 /* VA-API's, found by their names in its two libraries. */
 #define VA(X) \
     X(vaGetDisplayDRM, at, (int32_t a), (a)) \
@@ -119,3 +153,4 @@ static struct row va[] = { VA(VA_ROW) { 0, 0 } };
 VA(VA_CALL)
 
 HIDDEN at angiogram_va_table(void) { return (at)va; }
+#endif

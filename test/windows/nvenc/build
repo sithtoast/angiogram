@@ -1,0 +1,24 @@
+#!/bin/sh
+# Builds nvenc-test.zip, for people with an NVIDIA card who try the encoder on Windows, from WSL with Blood's Windows compiler.
+# Usage: test/windows/nvenc/build DIR     DIR is on a Windows drive
+# It needs BLOOD_TOOLS, a folder with Blood 0.0.22 in blood/ and Clang in llvm/, and Visual Studio's C++ Build Tools with a Windows SDK.
+set -eu
+cd "$(dirname "$0")/../../.."
+dir=$1
+tools=${BLOOD_TOOLS:?where are blood/ and llvm/?}
+# So that a report says what it's about.
+made=$(git describe --always --dirty --exclude '*')
+mkdir -p "$dir/source"
+rsync -rt --delete --exclude=.git --exclude=.blood --exclude='*.exe' package.blood workspace.blood src lib examples test "$dir/source/"
+export BLOOD_CC="$tools/llvm/bin/clang.exe" WSLENV="${WSLENV:-}:BLOOD_CC/p"
+(cd "$dir/source" && "$tools/blood/bin/blood.exe" build angiogram.nvenc.main --release -o nvenc.exe </dev/null)
+python3 -I - "$dir" "$made" <<'PY'
+import sys, zipfile
+to, made = sys.argv[1:]; here = "test/windows/nvenc/"
+text = lambda path: open(path, encoding="utf-8").read().replace("@MADE@", made).replace("\n", "\r\n")
+with zipfile.ZipFile(f"{to}/nvenc-test.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    z.write(f"{to}/source/nvenc.exe", "nvenc-test/nvenc.exe")
+    for path, name in ((here + "run.cmd", "run.cmd"), (here + "README.txt", "README.txt"), ("LICENSE", "LICENSE.txt"), ("THIRD-PARTY.md", "THIRD-PARTY.md"), ("PATENTS-AV1.txt", "PATENTS-AV1.txt")):
+        z.writestr("nvenc-test/" + name, text(path))
+PY
+echo "Built $dir/nvenc-test.zip from $made"

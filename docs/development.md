@@ -20,6 +20,13 @@ test/nvidia/build CC aarch64 build/driver       # or x86_64
 test/nvidia/check.py arm64 build/linux build/driver   # with `decode` and `encode` for Linux in build/linux
 ```
 
+For Windows, `test/nvidia/build-windows DIR` makes that driver from WSL, and `decode` and `encode` that take it, in a folder on a Windows drive. The top of it says what it needs. Only these two do: Angiogram itself takes NVIDIA's driver from nowhere but Windows' own folder. `NVFAKE_CARDS` says which graphics cards are to be NVIDIA's:
+
+```sh
+NVFAKE_CARDS=1 WSLENV=NVFAKE_CARDS ./encode.exe out.h264 < in.y4m
+test/nvidia/check_windows.py DIR build/linux build/driver   # all of it, compared with Linux
+```
+
 `test/va` has the same for VA-API. It also wants `card` from there in `build/linux`, a program that tries real cards too:
 
 ```
@@ -46,6 +53,8 @@ films.exe 1 film.ivf          # with card 1. `deep` before the files is for 10 b
 films.exe 1 again film.ivf    # jumps around
 films.exe 1 broken film.ivf   # damages it, and sees whether it's right again afterwards
 ```
+
+`test/windows/nvenc/build DIR` makes `nvenc-test.zip`, for people with an NVIDIA card. `run.cmd` in it encodes test pictures with the card, decodes them with the decoders here and with the card, and writes `report.txt`. `README.txt` tells them what it does. `check_windows.py` runs the same program with the made-up driver.
 
 Try one program at a time with a Radeon. `blood test` starts many, and then some of its tests with the chip can fail there.
 

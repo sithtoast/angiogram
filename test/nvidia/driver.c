@@ -1,6 +1,8 @@
 /* A made-up NVIDIA driver, to test Angiogram on computers without such a chip. It's only for tests, and never part of the package.
 
    Built three times, with -DPART=1, 2 and 3, it stands in for libcuda.so.1, libnvcuvid.so.1 and libnvidia-encode.so.1.
+   On Windows, `build-windows` makes parts 1 and 3 of it, as nvcuda.dll and nvEncodeAPI64.dll. There's no part 2, as Direct3D 11 decodes there.
+
    It knows the sizes, places and versions of NVIDIA's definitions (version 11.1, and 12.0 for encoding AV1). With -DREAL and a folder
    with those of FFmpeg's nv-codec-headers, of either version, the compiler also checks each place against them.
 
@@ -10,14 +12,40 @@
    NVFAKE says what's different, as words: "nochip", "old", "nompeg2", "noencoder", "nosession", "small" (nothing over 1000 dots),
    "nob" (no reordering), "damage" (every tenth picture is broken), "slow" (the encoder takes 5 ms for each), "older" (only decodes MPEG-2,
    H.264 and HEVC), "eight" (only 8 bits), "nomemory" (no decoder can be made), "dies" (decoding is refused after 25 pictures), "blind"
-   (pictures can't be had after 25), "newchip" (encodes AV1, too). */
+   (pictures can't be had after 25), "newchip" (encodes AV1, too), "firstbroken" (the first of several chips can't be used).
+
+   On Windows, NVFAKE_CARDS says which graphics cards it takes for NVIDIA's, as `find_chips` numbers them: "2,1" makes the second one the
+   driver's first chip, and the first one its second. Without it, there's one chip that's none of Windows's cards. */
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define COBJMACROS
+#define INITGUID
+#include <windows.h>
+#include <dxgi.h>
+#include <process.h>
+/* Windows has these for things of its own. */
+#undef far
+#undef OUT
+#define byte put_byte
+#define getpid _getpid
+#define usleep(n) Sleep((n) / 1000)
+#define OUT __declspec(dllexport)
+#define FROM_1 __declspec(dllimport)
+#define EACH_THREAD __declspec(thread)
+/* What comes after this is done when the program ends. */
+#define AT_END static void end(void); BOOL WINAPI DllMain(HINSTANCE me, DWORD why, void *x) { (void)me; (void)x; if (why == DLL_PROCESS_DETACH) end(); return TRUE; } static void end(void)
+#else
 #include <unistd.h>
+#define OUT __attribute__((visibility("default")))
+#define FROM_1
+#define EACH_THREAD __thread
+#define AT_END __attribute__((destructor)) static void end(void)
+#endif
 
 #ifdef REAL
 #include "dynlink_cuda.h"
@@ -51,7 +79,6 @@
 #define U64(p, at) (*(uint64_t *)((char *)(p) + (at)))
 #define I64(p, at) (*(int64_t *)((char *)(p) + (at)))
 #define PTR(p, at) (*(void **)((char *)(p) + (at)))
-#define OUT __attribute__((visibility("default")))
 
 static int is(const char *what) {
     const char *e = getenv("NVFAKE"); size_t n = strlen(what);
@@ -68,16 +95,37 @@ static void say(const char *kind, const char *f, ...) {
 #define NOTE(...) say("note", __VA_ARGS__)
 
 /* The other two parts ask the first one whether the chip is in use on this thread. */
-extern int nvfake_current(void);
+#if PART != 1
+FROM_1 extern int nvfake_current(void);
+#endif
 
 #if PART == 1
-static int begun, kept; static __thread int depth; static int copies;
+static int begun, kept; static EACH_THREAD int depth; static int copies;
 OUT int nvfake_current(void) { return depth > 0 && kept > 0; }
+#define FIRST 7
+#ifdef _WIN32
+/* The number of Windows's card that this chip is, or 0. */
+static int card_of(int chip) { const char *c = getenv("NVFAKE_CARDS"); return c && *c ? atoi(c + chip * 2) : 0; }
+static int chips(void) { const char *c = getenv("NVFAKE_CARDS"); return c && *c ? (int)(strlen(c) + 1) / 2 : 1; }
+OUT int cuDeviceGetCount(int *n) { if (!begun) MISUSE("cuDeviceGetCount before cuInit"); *n = chips(); return 0; }
+OUT int cuDeviceGetLuid(char *luid, unsigned *mask, int d) {
+    IDXGIFactory1 *all; IDXGIAdapter1 *one; DXGI_ADAPTER_DESC1 about; int n, bad;
+    if (d < FIRST || d >= FIRST + chips()) { MISUSE("a wrong device"); return 101; }
+    if (!(n = card_of(d - FIRST))) return 801;
+    if (CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&all) < 0) return 999;
+    if (!(bad = IDXGIFactory1_EnumAdapters1(all, n - 1, &one) < 0)) { bad = IDXGIAdapter1_GetDesc1(one, &about) < 0; IDXGIAdapter1_Release(one); }
+    IDXGIFactory1_Release(all); if (bad) return 999;
+    memcpy(luid, &about.AdapterLuid, 8); *mask = 1; return 0;
+}
+#else
+static int chips(void) { return 1; }
+#endif
+#define KNOWN(d) do { if ((d) < FIRST || (d) >= FIRST + chips()) MISUSE("a wrong device"); } while (0)
 OUT int cuInit(unsigned flags) { if (flags) MISUSE("cuInit with flags"); if (is("nochip")) return 100; begun = 1; return 0; }
-OUT int cuDeviceGet(int *d, int n) { if (!begun) MISUSE("cuDeviceGet before cuInit"); if (n) return 101; *d = 7; return 0; }
-OUT int cuDeviceGetName(char *s, int n, int d) { if (d != 7) MISUSE("a wrong device"); snprintf(s, n, "Quadro Made-Up"); return 0; }
-OUT int cuDevicePrimaryCtxRetain(void **c, int d) { if (d != 7) MISUSE("a wrong device"); __sync_add_and_fetch(&kept, 1); *c = &begun; return 0; }
-OUT int cuDevicePrimaryCtxRelease(int d) { if (d != 7) MISUSE("a wrong device"); if (__sync_sub_and_fetch(&kept, 1) < 0) MISUSE("given back more often than taken"); return 0; }
+OUT int cuDeviceGet(int *d, int n) { if (!begun) MISUSE("cuDeviceGet before cuInit"); if (n < 0 || n >= chips()) return 101; *d = FIRST + n; return 0; }
+OUT int cuDeviceGetName(char *s, int n, int d) { KNOWN(d); snprintf(s, n, "Quadro Made-Up"); return 0; }
+OUT int cuDevicePrimaryCtxRetain(void **c, int d) { KNOWN(d); if (chips() > 1) NOTE("chip %d is used", d - FIRST + 1); if (d == FIRST && is("firstbroken")) return 999; __sync_add_and_fetch(&kept, 1); *c = &begun; return 0; }
+OUT int cuDevicePrimaryCtxRelease(int d) { KNOWN(d); if (__sync_sub_and_fetch(&kept, 1) < 0) MISUSE("given back more often than taken"); return 0; }
 OUT int cuCtxPushCurrent_v2(void *c) { if (c != &begun) MISUSE("a wrong context"); depth++; return 0; }
 OUT int cuCtxPopCurrent_v2(void **c) { if (depth-- <= 0) MISUSE("a pop too many"); *c = &begun; return 0; }
 OUT int cuMemAllocHost_v2(void **p, size_t n) { if (!nvfake_current()) MISUSE("cuMemAllocHost without a context"); *p = malloc(n); memset(*p, 0xEE, n); __sync_add_and_fetch(&copies, 1); return 0; }
@@ -93,7 +141,7 @@ OUT int cuMemcpy2D_v2(const char *c) {
     for (size_t y = 0; y < h; y++) memcpy(to + y * gap, from + y * far, w);
     return 0;
 }
-__attribute__((destructor)) static void end(void) { if (kept) MISUSE("the chip was taken %d times too often", kept); if (copies) MISUSE("%d pieces of memory are left", copies); }
+AT_END { if (kept) MISUSE("the chip was taken %d times too often", kept); if (copies) MISUSE("%d pieces of memory are left", copies); }
 #endif
 
 #if PART == 2
@@ -345,7 +393,7 @@ OUT int cuvidMapVideoFrame64(Decoder *d, int i, uint64_t *at, unsigned *pitch, c
     d->mapped = 1; *at = (uint64_t)(uintptr_t)d->shown; *pitch = d->pitch; return 0;
 }
 OUT int cuvidUnmapVideoFrame64(Decoder *d, uint64_t at) { check_context("cuvidUnmapVideoFrame"); if (!d->mapped || at != (uint64_t)(uintptr_t)d->shown) MISUSE("a wrong picture is given back"); d->mapped = 0; memset(d->shown, 0x55, d->pitch * d->high * 3 / 2); return 0; }
-__attribute__((destructor)) static void end(void) { if (parsers || decoders) MISUSE("%d readers and %d decoders are left", parsers, decoders); }
+AT_END { if (parsers || decoders) MISUSE("%d readers and %d decoders are left", parsers, decoders); }
 #endif
 
 #if PART == 3
@@ -495,5 +543,5 @@ OUT int NvEncodeAPICreateInstance(char *l) {
     F(nvEncCreateBitstreamBuffer, 120, new_out); F(nvEncDestroyBitstreamBuffer, 128, end_out); F(nvEncEncodePicture, 136, encode); F(nvEncLockBitstream, 144, lock_out); F(nvEncUnlockBitstream, 152, unlock_out); F(nvEncLockInputBuffer, 160, lock_in); F(nvEncUnlockInputBuffer, 168, unlock_in);
     F(nvEncDestroyEncoder, 224, end_session); F(nvEncOpenEncodeSessionEx, 240, open_session); F(nvEncGetLastErrorString, 304, last); F(nvEncGetEncodePresetConfigEx, 320, preset); return 0;
 }
-__attribute__((destructor)) static void end(void) { if (sessions) MISUSE("%d encoders are left", sessions); }
+AT_END { if (sessions) MISUSE("%d encoders are left", sessions); }
 #endif

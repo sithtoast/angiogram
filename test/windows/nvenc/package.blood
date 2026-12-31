@@ -1,0 +1,7 @@
+/// Tries NVIDIA's encoder on Windows with a real card, and writes a report. It's for people who have one: see `build`.
+Package {
+    name: "angiogram.nvenc"
+    entry: "angiogram.nvenc.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    deps: [Dep { name: "angiogram", allow_ffi: true }]
+}
