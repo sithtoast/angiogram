@@ -108,7 +108,7 @@ ROWS = [
     ("DECODE", "H.264", "chip", "chip", "chip", "chip"),
     ("", "HEVC", "chip", "chip", "chip", "chip"),
     ("", "AV1", "chip, M3 on", "chip", "chip", "chip"),
-    ("", "VP9", "blood", "chip", "chip", "chip"),
+    ("", "VP9", "chip", "chip", "chip", "chip"),
     ("", "VP8", "blood", "chip", "blood", "blood"),
     ("", "MPEG-4, VC-1", "blood", "chip", "blood", "blood"),
     ("", "MPEG-2", "macos", "chip", "", ""),

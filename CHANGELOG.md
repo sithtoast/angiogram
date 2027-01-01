@@ -2,6 +2,13 @@
 
 What's new in each version of Angiogram, newest first. **Breaking** marks what programs that use it have to change.
 
+## Unreleased
+
+- New: a Mac's chip decodes VP9, with 8 and 10 bits. `open_either` uses it by itself, `open_decoder` knows it too, and `find_chips` lists it in `decodes`. The processor has about a third as much to do as before.
+  - What the chip can't do is still decoded here, such as 12 bits, 4:4:4, and films that change their size without a keyframe.
+  - `open_either(.Vp9, raw: true)` has `take_raw` on a Mac, as AV1 does. Give it the `curve` from the file, as VP9 doesn't say itself that it's HDR.
+  - Tried on an M5 Pro, with a real film and made ones. [Video chips](docs/chips.md#mac) says which.
+
 ## 0.10.0 (2026-12-31)
 
 - New: on Windows, NVIDIA's chips encode H.264 and HEVC, and from the RTX 40 on also AV1. `open_encoder` uses them by itself, `find_chips` lists them in `encodes`, and `card` chooses one. It needs NVIDIA's driver 471.41 or newer, and 522.25 for AV1.

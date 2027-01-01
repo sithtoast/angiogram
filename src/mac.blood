@@ -35,6 +35,9 @@ pub shareable extern service Mac {
     /// Whether the video chip has a decoder for this kind.
     @target(os: "macos")
     priv fn has_decoder(codec: u32) -> u8 = "VTIsHardwareDecodeSupported"
+    /// Has macOS bring in a decoder that it only has for programs that ask for it.
+    @target(os: "macos")
+    priv fn bring_decoder(codec: u32) = "VTRegisterSupplementalVideoDecoderIfAvailable"
     @target(os: "macos")
     priv fn get_property(s: u64, key: u64, alloc: u64, mut out: u64) -> i32 = "VTSessionCopyProperty"
     @target(os: "macos")
@@ -205,27 +208,45 @@ priv fn mac_has_av1() -> bool needs { Mac } {
     Mac.has_decoder(MAC_AV1) != 0
 }
 
+/// 'vp09', macOS's name for VP9.
+priv const MAC_VP9: u32 = 1987063865
+
+/// Whether the Mac's chip decodes VP9. macOS only says so, and only does it, for programs that asked for it first.
+priv fn mac_has_vp9() -> bool needs { Mac } {
+    if !(std.os.target() is .MacOs) { return false }
+    Mac.bring_decoder(MAC_VP9)
+    Mac.has_decoder(MAC_VP9) != 0
+}
+
 /// The format of AV1 with this header, or 0. It has to be released.
-priv fn av1_format(s: angiogram.av1.Header) -> u64 needs { Mac } {
+priv fn av1_format(s: angiogram.av1.Header) -> u64 needs { Mac } { free_format(MAC_AV1, c"av1C", s.record, s.w, s.h, s.tone, s.full) }
+
+/// The same for VP9 with this `record` from `vp9.Header`. It doesn't say how bright its numbers are, so that's `curve`, from the file.
+priv fn vp9_format(record: [u8], w: u64, h: u64, curve: u32) -> u64 needs { Mac } {
+    free_format(MAC_VP9, c"vpcC", record, w, h, [record[7].to_u32(), curve, record[9].to_u32()], record[6] & 1 != 0)
+}
+
+/// `record` is what MP4 keeps about the video, under this name. `tone` is as in `av1.Header`.
+priv fn free_format(codec: u32, called: std.ffi.CStr, record: [u8], w: u64, h: u64, tone: [u32; 3], full: bool) -> u64 needs { Mac } {
     if !(std.os.target() is .MacOs) { return 0 }
     let (keys, values) = (Mac.find(-2, c"kCFTypeDictionaryKeyCallBacks"), Mac.find(-2, c"kCFTypeDictionaryValueCallBacks"))
     let (more, atoms) = (Mac.table(0, 5, keys, values), Mac.table(0, 1, keys, values))
-    let (name, place) = (mac_text(c"av1C"), mac_text(c"SampleDescriptionExtensionAtoms"))
-    let data = Mac.data(0, s.record, s.record.len().to_i64())
+    let (name, place) = (mac_text(called), mac_text(c"SampleDescriptionExtensionAtoms"))
+    let data = Mac.data(0, record, record.len().to_i64())
     Mac.table_set(atoms, name, data)
     Mac.table_set(more, place, atoms)
     // Without these, macOS guesses the colours by the size of the picture, and says so to whoever shows it.
     let told: [(u64, u64); 3] = [
-        (mac_text(c"CVImageBufferColorPrimaries"), Mac.dots_name(s.tone[0].to_i32())),
-        (mac_text(c"CVImageBufferTransferFunction"), Mac.curve_name(s.tone[1].to_i32())),
-        (mac_text(c"CVImageBufferYCbCrMatrix"), Mac.matrix_name(s.tone[2].to_i32())),
+        (mac_text(c"CVImageBufferColorPrimaries"), Mac.dots_name(tone[0].to_i32())),
+        (mac_text(c"CVImageBufferTransferFunction"), Mac.curve_name(tone[1].to_i32())),
+        (mac_text(c"CVImageBufferYCbCrMatrix"), Mac.matrix_name(tone[2].to_i32())),
     ]
     for (key, value) in told { if value != 0 { Mac.table_set(more, key, value) }; Mac.release(key) }
     let range = mac_text(c"FullRangeVideo")
-    Mac.table_set(more, range, mac_truth(s.full))
+    Mac.table_set(more, range, mac_truth(full))
     Mac.release(range)
     let made: u64 = 0
-    let went = Mac.format(0, MAC_AV1, s.w.to_i32(), s.h.to_i32(), more, mut made)
+    let went = Mac.format(0, codec, w.to_i32(), h.to_i32(), more, mut made)
     for o in [more, atoms, name, place, data] { Mac.release(o) }
     if went != 0 { 0 } else { made }
 }
