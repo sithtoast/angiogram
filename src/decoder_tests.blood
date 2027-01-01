@@ -404,3 +404,55 @@ test "without the chip, H.264 is decoded here, and gives the same pictures" {
         }
     }
 }
+
+/// Decodes packets of VP9, each at its number, and says whether the chip did it.
+priv fn decode_vp9(packets: Vec<str>, chip: bool) -> (Vec<Picture>, bool) needs { Chip, std.tasks.Tasks } fails { Error } {
+    let d = open_either(.Vp9, 2, 2, chip)?
+    defer d.close()
+    let out: Vec<Picture> = []
+    for k in 0..packets.len() {
+        d.push(data_of(Sample { at: 0, decode_at: 0, hex: packets[k].clone() }), k.to_i64())
+        while d.take() is .Some(p) { out.push(p) }
+    }
+    d.finish()
+    while d.take() is .Some(p) { out.push(p) }
+    (out, d.uses_chip())
+}
+
+priv fn has_vp9() -> bool needs { Chip } { try { find_chip()?.decodes.contains(.Vp9) } catch { Error { .. } => false } }
+
+test "VP9 is the same with the chip, and a picture that only later ones need stays hidden" {
+    provide { Chip, std.tasks.PoolTasks } {
+        let (got, by_chip) = decode_vp9(hidden_samples(), true)?
+        let (want, _) = decode_vp9(hidden_samples(), false)?
+        assert by_chip == has_vp9()
+        // The second packet has none to show.
+        assert [p.at for p in got] == [0i64, 2, 3, 4, 5]
+        assert got.len() == want.len() && sum_of(got) == sum_of(want)
+    }
+}
+
+test "VP9 that changes its size without a keyframe loses no picture" {
+    provide { Chip, std.tasks.PoolTasks } {
+        let (got, _) = decode_vp9(sizes_samples(), true)?
+        let (want, _) = decode_vp9(sizes_samples(), false)?
+        assert [(p.at, p.width, p.height) for p in got] == [(0i64, 128u64, 96u64), (1, 128, 96), (2, 128, 96), (3, 128, 96), (4, 96, 72), (5, 96, 72)]
+        assert sum_of(got) == sum_of(want)
+    }
+}
+
+test "VP9 in HDR says so where macOS has it, as far as the file knows" {
+    provide { Chip, std.tasks.PoolTasks } {
+        // Only a Mac keeps pictures there.
+        if !(std.os.target() is .MacOs) || !has_vp9() { return }
+        for (curve, light) in [(16u32, Light.Pq), (18, .Hlg), (2, .Plain)] {
+            let d = open_either(.Vp9, curve, 2, true, true)?
+            defer d.close()
+            d.push(data_of(Sample { at: 0, decode_at: 0, hex: light_samples()[0].clone() }), 7)
+            d.finish()
+            let .Some(p) = d.take_raw()? else { assert false; return }
+            assert p.deep && p.light == light && p.at == 7 && p.width == 96 && p.height == 64
+            p.close()
+        }
+    }
+}

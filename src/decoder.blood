@@ -131,10 +131,10 @@ priv fn is_free(codec: Codec) -> bool { codec == .Vp8 || codec == .Vp9 || codec 
 
 /// With `as_is`, pictures stay as the chip gives them, with as many bits as they have, and it fails right away if the chip can't
 /// do something, so that another decoder can go on. See `nvidia_decoder`. With `shows`, a Mac makes them
-/// ready to be shown where they are.
-priv fn begin_decoder(codec: Codec, chip: bool, deep: bool, as_is: bool, shows: bool, card: u64) -> Decoder needs { Chip } fails { Error } {
+/// ready to be shown where they are. `curve` is what the file says of how bright VP9 is, which only matters for that.
+priv fn begin_decoder(codec: Codec, chip: bool, deep: bool, as_is: bool, shows: bool, card: u64, curve: u32 = 2) -> Decoder needs { Chip } fails { Error } {
     if deep && codec != .Hevc && codec != .Vp9 && codec != .Av1 { fail Error { what: "only HEVC, VP9 and AV1 can be decoded to 10 bits" } }
-    if is_free(codec) && (!chip || std.os.target() is .MacOs && codec != .Av1) { fail Error { what: "there's no chip for this kind of video. `open_either` also decodes it without one" } }
+    if is_free(codec) && (!chip || std.os.target() is .MacOs && codec == .Vp8) { fail Error { what: "there's no chip for this kind of video. `open_either` also decodes it without one" } }
     let mac = Vec.new_linear<MacDecoder>()
     let nvidia = Vec.new_linear<NvidiaDecoder>()
     let va = Vec.new_linear<VaDecoder>()
@@ -144,7 +144,7 @@ priv fn begin_decoder(codec: Codec, chip: bool, deep: bool, as_is: bool, shows: 
     // Without the chip, these are decoded here.
     let own = codec == .H264 || codec == .Mpeg4 || codec == .Vc1
     if std.os.target() is .MacOs {
-        try { mac.push_linear(mac_decoder(codec, chip, deep, as_is, shows)?) } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } }
+        try { mac.push_linear(mac_decoder(codec, chip, deep, as_is, shows, curve)?) } catch { Error { what, code } => { wrong = .Some(Error { what, code }) } }
     } else if std.os.target() is .Windows {
         if chip || !own { try { dx.push_linear(dx_decoder(codec, deep, as_is, card)?) } catch { Error { what, code } => { if !own { wrong = .Some(Error { what, code }) } } } }
     } else if chip || !own {
@@ -212,7 +212,13 @@ pub fn Decoder.push(mut d: Decoder, data: [u8], at: i64, decode_at: i64) needs {
     if !d.nvidia.is_empty() { d.decode_nvidia(data, at, decode_at, p.key)?; return }
     if !d.va.is_empty() || !d.dx.is_empty() { d.decode_alone(data, at, decode_at)?; return }
     if d.mac.is_empty() { d.skipped += 1; return }
+    let shown = true
+    if d.headers.codec == .Vp9 {
+        shown = try { d.mac[0].is_shown(data, d.headers.width, d.headers.height)? } catch { Error { what, code } => { d.waiting = true; fail Error { what, code } } }
+    }
     d.mac[0].decode(p.body)?
+    // macOS hands over the others, too.
+    if !shown { drop_it(d.mac[0].taken()); return }
     d.collect(at, p.key)?
 }
 

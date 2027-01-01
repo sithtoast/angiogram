@@ -13,7 +13,7 @@ priv struct Piece {
     changed: bool = false,
 }
 
-/// The headers so far. For MPEG-2 that's the size and how it's scanned, for AV1 the sequence header, and else the parameter sets as they came.
+/// The headers so far. For MPEG-2 that's the size and how it's scanned, for AV1 the sequence header, for VP9 the size and what MP4 keeps about it, and else the parameter sets as they came.
 priv struct Headers {
     codec: Codec,
     sets: Vec<Vec<u8>>,
@@ -57,7 +57,7 @@ priv fn read_piece(mut h: Headers, d: [u8]) -> Piece {
     match h.codec {
         .Mpeg2 => h.read_mpeg2(d), .Mpeg4 => read_mpeg4(d), .Vc1 => read_vc1(d),
         // These have no marks. A chip gets them as they are.
-        .Vp8 => read_whole(d, angiogram.vp8.is_key(d)), .Vp9 => read_whole(d, angiogram.vp9.is_key(d)), .Av1 => h.read_av1(d),
+        .Vp8 => read_whole(d, angiogram.vp8.is_key(d)), .Vp9 => h.read_vp9(d), .Av1 => h.read_av1(d),
         _ => h.read_units(d),
     }
 }
@@ -111,6 +111,22 @@ priv fn Headers.read_av1(mut h: Headers, d: [u8]) -> Piece {
     if !p.key { return p }
     let .Some(found) = angiogram.av1.header(d) else { return p }
     if h.sets.is_empty() || h.sets[0] != found.piece { h.sets = [found.piece]; p.changed = true }
+    p
+}
+
+/// A Mac wants to know about VP9 what MP4 keeps apart. Other chips read all of it themselves.
+priv fn Headers.read_vp9(mut h: Headers, d: [u8]) -> Piece {
+    let p = read_whole(d, angiogram.vp9.is_key(d))
+    if !(std.os.target() is .MacOs) { return p }
+    p.body.push_bytes(d)
+    if !p.key { return p }
+    let .Some(found) = angiogram.vp9.header(d) else { return p }
+    if h.sets.is_empty() || h.sets[0] != found.record || h.width != found.w || h.height != found.h {
+        h.sets = [found.record]
+        h.width = found.w
+        h.height = found.h
+        p.changed = true
+    }
     p
 }
 

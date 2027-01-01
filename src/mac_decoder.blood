@@ -13,28 +13,33 @@ linear struct MacDecoder {
     chip: bool,
     /// Whether pictures have 10 bits.
     deep: bool,
-    /// For AV1: pictures have as many bits as the video. If they aren't for showing, they also keep its range of brightness, which `full` says.
+    /// For VP9 and AV1: pictures have as many bits as the video. If they aren't for showing, they also keep its range of brightness, which `full` says.
     as_is: bool,
     shows: bool,
     full: bool,
     /// The shape of a dot, for H.264 and HEVC.
     dot: (u64, u64),
-    /// What the brightness means, for HEVC and AV1.
+    /// What the brightness means, for HEVC, VP9 and AV1.
     light: Light,
+    /// For VP9: what the file says of that, as H.273 has it, or 2.
+    curve: u32,
+    /// For VP9: what its pictures say, to know what comes of them.
+    reads: angiogram.vp9.Headers,
 }
 
 /// What became of new headers: the decoder goes on with them, or it has to begin again at a keyframe, or they make no sense.
 @derive(Copy, Eq)
 priv enum Heard { Same, Fresh, Damaged }
 
-priv fn mac_decoder(codec: Codec, chip: bool, deep: bool, as_is: bool, shows: bool) -> MacDecoder needs { Mac } fails { Error } {
+priv fn mac_decoder(codec: Codec, chip: bool, deep: bool, as_is: bool, shows: bool, curve: u32) -> MacDecoder needs { Mac } fails { Error } {
     if codec == .Av1 && !mac_has_av1() { fail Error { what: "this Mac's chip has no decoder for AV1" } }
+    if codec == .Vp9 && !mac_has_vp9() { fail Error { what: "this Mac's chip has no decoder for VP9" } }
     let queue: u64 = 0
     if std.os.target() is .MacOs {
         let made = Mac.queue(0, 16, mut queue)
         if made != 0 { fail Error { what: "macOS didn't make a queue", code: made } }
     }
-    MacDecoder { session: 0, format: 0, queue, chip, deep, as_is, shows, full: false, dot: (1, 1), light: .Plain }
+    MacDecoder { session: 0, format: 0, queue, chip, deep, as_is, shows, full: false, dot: (1, 1), light: .Plain, curve, reads: angiogram.vp9.headers() }
 }
 
 /// Takes in new headers. After `Fresh`, `start` has to follow.
@@ -48,6 +53,13 @@ fn MacDecoder.hear(mut m: MacDecoder, h: Headers) -> Heard needs { Mac } {
         let .Some(s) = angiogram.av1.header(h.sets[0]) else { return .Damaged }
         next = av1_format(s)
         if m.as_is { m.deep = s.deep > 8; m.full = s.full && !m.shows }
+    } else if h.codec == .Vp9 {
+        if h.sets.is_empty() { return .Same }
+        let about = h.sets[0][6]
+        // Colours at half the size and up to 10 bits are all that `picture_wish` can ask for. Without a format, `start` fails, and the decoder here goes on.
+        if about >> 4 > 10 || about >> 1 & 7 > 1 { drop_it(m.format); m.format = 0; return .Fresh }
+        next = vp9_format(h.sets[0], h.width, h.height, m.curve)
+        if m.as_is { m.deep = about >> 4 > 8; m.full = about & 1 != 0 && !m.shows }
     } else if h.codec == .Mpeg2 {
         // 'mp2v'.
         made = Mac.format(0, 1836069494, h.width.to_i32(), h.height.to_i32(), 0, mut next)
@@ -70,13 +82,22 @@ fn MacDecoder.hear(mut m: MacDecoder, h: Headers) -> Heard needs { Mac } {
     drop_it(m.format)
     m.format = next
     m.dot = dot_of(next)
-    if h.codec == .Hevc || h.codec == .Av1 { m.light = light_of(next) }
+    if h.codec == .Hevc || is_free(h.codec) { m.light = light_of(next) }
     if m.session != 0 && deep == m.deep && full == m.full && Mac.accepts(m.session, next) != 0 { .Same } else { .Fresh }
+}
+
+/// Whether there's a picture to be seen in a packet of VP9, as some are only there for later ones. It fails if one isn't of the size that the
+/// keyframe had: macOS gives nothing from there on.
+fn MacDecoder.is_shown(mut m: MacDecoder, data: [u8], w: u64, h: u64) -> bool fails { Error } {
+    let (steps, wrong) = m.reads.steps(data)
+    for s in steps { if s.again is .None && (s.w != w || s.h != h) { fail Error { what: "macOS can't change the size of VP9 between keyframes" } } }
+    wrong > 0 || steps.is_empty() || steps.any({ s => s.shown })
 }
 
 /// Begins a session for the format. The answer is macOS's number for what went wrong, or 0.
 fn MacDecoder.start(mut m: MacDecoder) -> i32 needs { Mac } {
     if !(std.os.target() is .MacOs) { return 0 }
+    if m.format == 0 { return -1 }
     let wish = picture_wish(m.deep, m.full)
     let session: u64 = 0
     let how: u64 = if m.chip { 0 } else { processor_wish() }

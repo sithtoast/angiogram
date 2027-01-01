@@ -20,7 +20,7 @@ Package {
             "VTCompressionSessionEncodeFrame", "VTCompressionSessionGetPixelBufferPool", "VTCompressionSessionInvalidate",
             "VTCompressionSessionPrepareToEncodeFrames", "VTDecompressionSessionCanAcceptFormatDescription",
             "VTDecompressionSessionCreate", "VTDecompressionSessionDecodeFrame", "VTDecompressionSessionInvalidate",
-            "VTDecompressionSessionWaitForAsynchronousFrames", "VTIsHardwareDecodeSupported", "VTSessionCopyProperty", "VTSessionSetProperty", "dlsym", "memcpy",
+            "VTDecompressionSessionWaitForAsynchronousFrames", "VTIsHardwareDecodeSupported", "VTRegisterSupplementalVideoDecoderIfAvailable", "VTSessionCopyProperty", "VTSessionSetProperty", "dlsym", "memcpy",
             "GetProcAddress", "LoadLibraryExW", "Sleep", "calloc", "close", "dlopen", "free", "lseek", "open", "sysctlbyname",
             "angiogram_*",
         ]

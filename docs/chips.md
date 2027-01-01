@@ -21,7 +21,7 @@ What each system needs, what to watch for, and what was tried with a real chip.
 | Decoding MPEG-4 (Xvid, DivX) | The decoder here | The chip, or the decoder here | The decoder here | The decoder here |
 | Decoding VC-1 (Blu-ray, HD DVD) | The decoder here | The chip, or the decoder here | The decoder here | The decoder here |
 | Decoding AV1 | [The chip](decoding.md#vp8-vp9-and-av1) from the M3 on, or the decoder here | The chip, or the decoder here | [The chip](#amd-and-intel-on-linux), or the decoder here | [The chip](#windows), or the decoder here |
-| Decoding VP9 | [The decoder here](decoding.md#vp8-vp9-and-av1) | The chip, or the decoder here | [The chip](#amd-and-intel-on-linux), or the decoder here | [The chip](#windows), or the decoder here |
+| Decoding VP9 | [The chip](decoding.md#vp8-vp9-and-av1), or the decoder here | The chip, or the decoder here | [The chip](#amd-and-intel-on-linux), or the decoder here | [The chip](#windows), or the decoder here |
 | Decoding VP8 | The decoder here | The chip, or the decoder here | The decoder here | The decoder here |
 | Deinterlacing | Here | Here | Here | Here |
 | Encoding H.264 and HEVC | The chip | The chip | With [a chip of AMD or Intel](#amd-and-intel-on-linux), if its driver offers it | With [a chip of NVIDIA](#encoding-on-windows) |
@@ -34,6 +34,12 @@ Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.co
 The chip is reached through macOS (VideoToolbox). It needs Apple silicon with macOS 15 or later.
 
 A Mac's chip was tried with AV1 on an M5 Pro: with 8 and 10 bits, HDR, the full range of brightness, film grain and odd sizes. It gave the very same pictures as the decoder here, but for the last row of colour in HDR with an odd height, where a few numbers can be off by one. A Mac from before the M3 wasn't tried. There, the decoder here does it.
+
+VP9 was tried on the same Mac: a real film of 57 seconds, and made ones with 8 and 10 bits, 3840 by 2160, the full range of brightness and odd sizes. All pictures were the very same as from the decoder here. The chip took about as long, but the processor had only a third as much to do. Other Macs weren't tried. These go to the decoder here:
+
+- VP9 with 12 bits, or with more colour than usual (4:2:2 and 4:4:4)
+- pictures below 64 by 64
+- a film from the keyframe on after which it changes its size without another one, as video calls do
 
 ## NVIDIA on Linux
 

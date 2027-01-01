@@ -118,6 +118,7 @@ if command -v ffmpeg >/dev/null; then
     wait
     try "VP8 is the same as FFmpeg's" free vp8 "" -c:v libvpx -b:v 900k -cpu-used 5 &
     try "VP9 is the same as FFmpeg's" free vp9 "" -c:v libvpx-vp9 -b:v 900k -cpu-used 5 &
+    try "VP9 without the chip too" free vp9own nochip -c:v libvpx-vp9 -b:v 900k -cpu-used 5 &
     try "AV1 is the same as FFmpeg's" free av1 "" -c:v libsvtav1 -preset 10 &
     try "AV1 without the chip too" free av1own nochip -c:v libsvtav1 -preset 10 &
     wait

@@ -26,7 +26,7 @@ Angiogram is a package for [Blood](https://blood-lang.org). Give it the packets 
 | **Decode** H.264 | chip | chip | chip | chip |
 | **Decode** HEVC (H.265) | chip | chip | chip | chip |
 | **Decode** AV1 | chip, from the M3 on | chip | chip | chip |
-| **Decode** VP9 | Blood | chip | chip | chip |
+| **Decode** VP9 | chip | chip | chip | chip |
 | **Decode** VP8 | Blood | chip | Blood | Blood |
 | **Decode** MPEG-4 (Xvid, DivX), VC-1 | Blood | chip | Blood | Blood |
 | **Decode** MPEG-2 | macOS | chip | – | – |

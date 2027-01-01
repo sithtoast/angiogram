@@ -68,7 +68,7 @@ while d.take() is .Some(p) { show(p.pixels, p.width, p.height, p.at) }
 - Push the packets as MKV, WebM and MP4 have them, in the order they're decoded. Times can be in any unit. Pictures come in the order they're shown.
 - It begins with the first keyframe. `restart` begins anew somewhere else.
 - `open_either(.Av1, curve, matrix)` takes what the file says of its brightness and colours, in the numbers of H.273. 2 means that it doesn't say. HDR, wide colours and more than 8 bits are brought down to what a common screen shows, in the same way with a chip and without.
-- `open_either(.Av1, raw: true)` has [`take_raw`](#h264-hevc-mpeg-2-mpeg-4-and-vc-1) too, for a Mac whose chip does AV1. Those pictures stay as the video has them: `deep` says whether that's 10 bits, and `light` whether it's HDR. The `CVPixelBuffer` says what its colours are. Where the decoder here does the work, `take_raw` fails, and `take` gives the picture. So ask for both after each `push`.
+- `open_either(.Av1, raw: true)`, and the same with `.Vp9`, has [`take_raw`](#h264-hevc-mpeg-2-mpeg-4-and-vc-1) too, for a Mac whose chip does that. Those pictures stay as the video has them: `deep` says whether that's 10 bits, and `light` whether it's HDR. VP9 doesn't say that it's HDR, so give `open_either` the `curve` from the file. The `CVPixelBuffer` says what its colours are. Where the decoder here does the work, `take_raw` fails, and `take` gives the picture. So ask for both after each `push`.
 
 **Chip or not**
 
