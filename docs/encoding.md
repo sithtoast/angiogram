@@ -29,7 +29,7 @@ while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 
 ## Options
 
-- `bitrate` is an average. Where pictures need it, there are more bits for a while. NVIDIA's chips go up to one and a half times as many, and with AV1 as far as the driver lets them.
+- `bitrate` is an average. Where pictures need it, there are more bits for a while. NVIDIA's chips go up to one and a half times as many. Only AV1 is made with a constant bitrate there: in films that are hard to encode, just the first second or two can have two to three times as many.
 - `codec: .Av1` makes AV1 where the chip can. `reorder` does nothing for it, and each packet is as in an `.obu` file.
 - `reorder` looks better for the same bits and adds delay. Then go by `decode_at` for the order.
 - `live` asks the chip to keep up. A Mac's may leave pictures out, and `missing` says how many. With NVIDIA's, one picture stays under way instead of three.

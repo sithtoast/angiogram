@@ -99,12 +99,12 @@ Direct3D 11 leads to the chips of all makers there. They decode H.264, HEVC, VP9
 
 How long a picture takes, with the copy. NVIDIA's cards were in other PCs than the first two:
 
-| | RX 7900 XTX | Intel Arrow Lake | RTX 5090 | RTX 3090 Ti |
-|---|---|---|---|---|
-| 1920 by 1080 in H.264 | 4.0 ms | 4.8 ms | 2.0 ms | 2.5 ms |
-| 1920 by 1080 in HEVC, VP9 and AV1 | 2 to 3 ms | 3 ms | 2 ms | 2 ms |
-| 3840 by 2160 in VP9 and AV1 | 9 to 11 ms | 8 to 9 ms | 6 ms | 7 ms |
-| 3840 by 2160 in HEVC and AV1 with 10 bits | 11 to 15 ms | 14 to 17 ms | 11 to 12 ms | 8 to 11 ms |
+| | RX 7900 XTX | Intel Arrow Lake | RTX 5090 | RTX 5070 | RTX 3090 Ti |
+|---|---|---|---|---|---|
+| 1920 by 1080 in H.264 | 4.0 ms | 4.8 ms | 2.0 ms | 2.2 ms | 2.5 ms |
+| 1920 by 1080 in HEVC, VP9 and AV1 | 2 to 3 ms | 3 ms | 2 ms | 2 ms | 2 ms |
+| 3840 by 2160 in VP9 and AV1 | 9 to 11 ms | 8 to 9 ms | 6 ms | 7 ms | 7 ms |
+| 3840 by 2160 in HEVC and AV1 with 10 bits | 11 to 15 ms | 14 to 17 ms | 11 to 12 ms | 13 ms | 8 to 11 ms |
 
 ### Encoding on Windows
 
@@ -113,14 +113,15 @@ NVIDIA's chips encode H.264 and HEVC, and from the RTX 40 on also AV1. AMD's and
 - It needs NVIDIA's driver 471.41 or newer, and 522.25 for AV1. That's the usual driver for the card, and nothing more.
 - `open_encoder` takes the first card of NVIDIA's that can do it, or the one in `card`. `find_chips` says for each what it encodes, or why it doesn't.
 - Pictures come from the computer's memory. Those that are on the card already can't be shared on Windows.
-- With AV1, the driver chooses how far the bitrate goes up where pictures need it. With a limit from here, an RTX 5090 always went up to that with noise in 1920 by 1080 at 60 pictures a second and a keyframe every 2 seconds: 32 Mbit a second instead of 20. With the driver's own, it was 20.
+- AV1 is made with a constant bitrate, and H.264 and HEVC with one that goes up where pictures need it. With AV1, NVIDIA's driver didn't keep to the average then: noise in 1920 by 1080, at 60 pictures a second and with a keyframe every 2 seconds, came out with 32 Mbit a second instead of 20 on an RTX 5090, or 13 instead of 4 on an RTX 5070. With a constant one, it was 21 and 4 on the RTX 5090, after a first second or two with more.
 
 How many pictures a second, one encoder at a time:
 
-| | RTX 5090 | RTX 3090 Ti |
-|---|---|---|
-| 1920 by 1080 in H.264, HEVC and AV1 | 613, 519 and 706 | 489, 428 and no AV1 |
-| 3840 by 2160 in H.264, HEVC and AV1 | 161, 144 and 187 | 127, 116 and no AV1 |
+| | RTX 5090 | RTX 5070 | RTX 3090 Ti |
+|---|---|---|---|
+| 1920 by 1080 in H.264 and HEVC | 613 and 519 | 662 and 566 | 489 and 428 |
+| 3840 by 2160 in H.264 and HEVC | 161 and 144 | 173 and 152 | 127 and 116 |
+| 1920 by 1080 and 3840 by 2160 in AV1, before it had a constant bitrate | 706 and 187 | 742 and 196 | It has no encoder for AV1 |
 
 ### What was tried on Windows
 
@@ -129,11 +130,11 @@ How many pictures a second, one encoder at a time:
 | Decoding H.264, HEVC, VP9 and AV1 | Yes: 58 made films and 930 samples. All that the chip did was the very same as with the decoders here, but for one sample with slice groups, which isn't read right here, and for damaged parts | Yes, the same |
 | HEVC, VP9 and AV1 with 10 bits, jumps, sizes that change, and damage on the way | Yes | Yes |
 
-| With NVIDIA's chips, driver 621.47 | GeForce RTX 5090, Windows 11 | GeForce RTX 3090 Ti, Windows 10 |
-|---|---|---|
-| Decoding H.264, HEVC, VP9 and AV1, the last three also with 10 bits | Yes: 58 made films. All that the chip did was the very same as with the decoders here. One in AV1 was wrong at first, and right in a trial of what's done now | Yes: 67 made films, with the very same pictures |
-| Encoding H.264 and HEVC | Yes: six sizes and ways, keyframes when asked for, and bitrates within 12 % | Yes, the same |
-| Encoding AV1 | Yes, also next to H.264. Its bitrate was only right in a trial of what's done now | It has no encoder for AV1 |
-| Jumps, and damage on the way | Not yet | Not yet |
+| With NVIDIA's chips, driver 621.47 | GeForce RTX 5090, Windows 11 | GeForce RTX 5070, Windows 11 | GeForce RTX 3090 Ti, Windows 10 |
+|---|---|---|---|
+| Decoding H.264, HEVC, VP9 and AV1, the last three also with 10 bits | Yes: 58 made films. All that the chip did was the very same as with the decoders here. One in AV1 was wrong at first, and right in a trial of what's done now | Yes: 67 made films, with the very same pictures | Yes, the same 67 |
+| Encoding H.264 and HEVC | Yes: six sizes and ways, keyframes when asked for, and bitrates within 12 % | Yes, the same | Yes, the same |
+| Encoding AV1 | Yes, also next to H.264. The constant bitrate was only tried by itself | Yes, also next to H.264, but not yet with the constant bitrate | It has no encoder for AV1 |
+| Jumps, and damage on the way | Not yet | Not yet | Not yet |
 
 People with such cards tried them with [`nvenc-test.zip`](development.md#testing).

@@ -6,7 +6,8 @@ What's new in each version of Angiogram, newest first. **Breaking** marks what p
 
 - New: on Windows, NVIDIA's chips encode H.264 and HEVC, and from the RTX 40 on also AV1. `open_encoder` uses them by itself, `find_chips` lists them in `encodes`, and `card` chooses one. It needs NVIDIA's driver 471.41 or newer, and 522.25 for AV1.
   - AMD's and Intel's chips don't encode here on Windows yet. `open_encoder` says so.
-  - Tried with a GeForce RTX 5090 on Windows 11 and an RTX 3090 Ti on Windows 10. [Video chips](docs/chips.md#encoding-on-windows) says what each of them did, and how fast.
+  - AV1 is made with a constant bitrate, on Linux too. With one that goes up where pictures need it, as H.264 and HEVC have, NVIDIA's driver made far more than asked for.
+  - Tried with a GeForce RTX 5090 and an RTX 5070 on Windows 11, and an RTX 3090 Ti on Windows 10. [Video chips](docs/chips.md#encoding-on-windows) says what each of them did, and how fast.
 - Fixed: AV1 couldn't be encoded with NVIDIA's real driver, and `find_chips` left it out. That was found and tried on Windows. It was most likely the same on Linux since 0.6.0, but nobody has tried it with a real card there.
 - Fixed: on Windows, decoding AV1 with a GeForce RTX 5090 ended the program.
 - Fixed: on Windows, AV1 that's stored narrower than it's shown ("superres") came out wrong with NVIDIA's chips.
