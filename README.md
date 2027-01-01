@@ -31,12 +31,12 @@ Angiogram is a package for [Blood](https://blood-lang.org). Give it the packets 
 | **Decode** MPEG-4 (Xvid, DivX), VC-1 | Blood | chip | Blood | Blood |
 | **Decode** MPEG-2 | macOS | chip | – | – |
 | **Deinterlace** | Blood | Blood | Blood | Blood |
-| **Encode** H.264, HEVC | chip | chip | chip | – |
-| **Encode** AV1 | – | chip | chip | – |
+| **Encode** H.264, HEVC | chip | chip | chip | chip, NVIDIA |
+| **Encode** AV1 | – | chip | chip | chip, NVIDIA |
 
 </details>
 
-*Chip* means the video chip, if it and its driver can do it. *Blood* means that this package does it itself, on the processor. Interlaced H.264 only goes to NVIDIA's chips on Linux, and else to the decoder here. [Video chips](docs/chips.md) has the details, and says what was tried with a real chip and what wasn't.
+*Chip* means the video chip, if it and its driver can do it. *Blood* means that this package does it itself, on the processor. On Windows, only NVIDIA's chips encode here. Interlaced H.264 only goes to NVIDIA's chips on Linux, and else to the decoder here. [Video chips](docs/chips.md) has the details, and says what was tried with a real chip and what wasn't.
 
 ## ADD IT
 
@@ -46,7 +46,7 @@ You need Blood 0.0.22 and one of these:
 |---|---|---|
 | macOS 15 or later | Apple silicon | nothing more |
 | Linux | x86-64 or arm64 | NVIDIA's driver 471 or newer (520 for encoding AV1), or a VA-API driver for AMD or Intel |
-| Windows, tried on 11 | x86-64 | the driver of the graphics card's maker |
+| Windows 10 or 11 | x86-64 | the driver of the graphics card's maker. To encode, NVIDIA's 471.41 or newer (522.25 for AV1) |
 
 ```sh
 blood pkg add github:sithtoast/angiogram@v0.9.0 --allow-ffi \
@@ -136,7 +136,7 @@ build/decode < in.ts | build/encode out.h264 6000000
 
 ## WHAT IT CAN'T DO
 
-- **Encode on Windows**, or encode HDR or 10 bits anywhere.
+- **Encode on Windows with AMD's or Intel's chips**, or encode HDR or 10 bits anywhere.
 - **Sound, or files** such as MP4 and MPEG-TS. It's for the video stream only.
 - **Resize pictures.**
 - **Turn HDR into plain colour in `open_decoder`.** `open_either` and the decoders that work by themselves do that.

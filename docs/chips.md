@@ -24,8 +24,8 @@ What each system needs, what to watch for, and what was tried with a real chip.
 | Decoding VP9 | [The decoder here](decoding.md#vp8-vp9-and-av1) | The chip, or the decoder here | [The chip](#amd-and-intel-on-linux), or the decoder here | [The chip](#windows), or the decoder here |
 | Decoding VP8 | The decoder here | The chip, or the decoder here | The decoder here | The decoder here |
 | Deinterlacing | Here | Here | Here | Here |
-| Encoding H.264 and HEVC | The chip | The chip | With [a chip of AMD or Intel](#amd-and-intel-on-linux), if its driver offers it | Not possible |
-| Encoding AV1 | Not possible | The chip | With [a chip of AMD or Intel](#amd-and-intel-on-linux) | Not possible |
+| Encoding H.264 and HEVC | The chip | The chip | With [a chip of AMD or Intel](#amd-and-intel-on-linux), if its driver offers it | With [a chip of NVIDIA](#encoding-on-windows) |
+| Encoding AV1 | Not possible | The chip | With [a chip of AMD or Intel](#amd-and-intel-on-linux) | With [a chip of NVIDIA](#encoding-on-windows), from the RTX 40 on |
 
 Not every chip does all of this. NVIDIA has [a list](https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new), and `find_chip` asks the one that's there. What it can't do, the decoders here do.
 
@@ -44,7 +44,9 @@ The chip is reached through NVIDIA's driver: NVDEC decodes and NVENC encodes. It
 | Decoding MPEG-2, H.264, HEVC, VC-1 and VP9, and encoding H.264 | Yes: a Quadro P2000 with driver 580 on x86-64 |
 | Decoding MPEG-4 | A film plays with the same P2000. It's so little work that the chip's load, 0 to 1 %, doesn't quite prove that the chip does it |
 | Decoding VP8 | Not yet, only with the made-up driver. By NVIDIA's list, a P2000 can't |
-| Decoding AV1 (RTX 30 and newer), and encoding it (RTX 40 and newer) | Not yet, only with the made-up driver |
+| Encoding HEVC | Nobody has reported it from Linux yet, so only with the made-up driver there. [On Windows](#what-was-tried-on-windows), it works |
+| Encoding AV1 (RTX 40 and newer) | The same. Up to 0.9.0, it couldn't begin with a real driver on Windows, and most likely not on Linux either |
+| Decoding AV1 (RTX 30 and newer) | Not yet on Linux, only with the made-up driver |
 
 ## AMD and Intel on Linux
 
@@ -82,34 +84,56 @@ They decode H.264, HEVC, AV1 and VP9, if the driver offers it. Each packet is de
 
 ## Windows
 
-It needs Windows on x86-64, with the driver that the graphics card's maker has for it. Only Windows 11 was tried. Direct3D 11 is only looked for while a program runs.
+It needs Windows 10 or 11 on x86-64, with the driver that the graphics card's maker has for it. Direct3D 11 decodes, and NVIDIA's own driver encodes. Both are only looked for while a program runs. `find_chips` lists the cards, counted from 1, with what each of them can do.
 
-Direct3D 11 leads to the chips of all makers there. They decode H.264, HEVC, VP9 and AV1, if the driver offers it, but nothing is encoded yet. `find_chips` lists the cards, counted from 1. Each packet is decoded when it's pushed, and its picture is copied to the computer's memory.
+### Decoding on Windows
 
-### What to know
+Direct3D 11 leads to the chips of all makers there. They decode H.264, HEVC, VP9 and AV1, if the driver offers it. Each packet is decoded when it's pushed, and its picture is copied to the computer's memory.
 
 - As on Linux, `open_either` is best for AV1 and VP9, H.264 has 8 bits and whole pictures, and HEVC is for Main and Main 10 and fails without a chip.
-- H.264 and HEVC below 64 by 32 aren't given to a chip: the Radeon made other pictures of some without saying so. Intel's has no HEVC below 64 by 64.
+- H.264 and HEVC below 64 by 32 aren't given to a chip: the Radeon made other pictures of some without saying so. Intel's has no HEVC below 64 by 64. NVIDIA's also leaves larger ones, such as HEVC of 130 by 98.
 - After damaged H.264, the Radeon made wrong pictures even in the next film, or in another program. So on AMD's cards, twelve grey pictures that nobody sees go before each keyframe but the first. That takes about 9 ms at 1920 by 1080, and 76 at 3840 by 2160. It nearly always helps: with films damaged on purpose, something was still wrong later on in 2 of 640 tries, instead of 83 of 240 without it. Films without damage were always right.
 - With several programs that decode at once, the Radeon can still make wrong pictures, and nothing says so. With AV1, two at once were right, but three weren't. Microsoft's own H.264 decoder has the same trouble there. Intel's chip was right with six at once. The tests decode several films at once, too, so a few of those for AV1 can fail with a Radeon. Each passes by itself.
-- Neither driver says when a picture is damaged. In H.264 and HEVC it's shown as the chip made it, and what follows is right again from the next keyframe on, but for what's said above of the Radeon. `damaged` only counts what can be seen in the headers.
+- The drivers of AMD and Intel don't say when a picture is damaged. In H.264 and HEVC it's shown as the chip made it, and what follows is right again from the next keyframe on, but for what's said above of the Radeon. `damaged` only counts what can be seen in the headers.
+- Up to 0.9.0, decoding AV1 with a GeForce RTX 5090 ended the program.
 
-### How long a picture takes
+How long a picture takes, with the copy. NVIDIA's cards were in other PCs than the first two:
 
-With the copy:
+| | RX 7900 XTX | Intel Arrow Lake | RTX 5090 | RTX 3090 Ti |
+|---|---|---|---|---|
+| 1920 by 1080 in H.264 | 4.0 ms | 4.8 ms | 2.0 ms | 2.5 ms |
+| 1920 by 1080 in HEVC, VP9 and AV1 | 2 to 3 ms | 3 ms | 2 ms | 2 ms |
+| 3840 by 2160 in VP9 and AV1 | 9 to 11 ms | 8 to 9 ms | 6 ms | 7 ms |
+| 3840 by 2160 in HEVC and AV1 with 10 bits | 11 to 15 ms | 14 to 17 ms | 11 to 12 ms | 8 to 11 ms |
 
-| | RX 7900 XTX | Intel Arrow Lake |
+### Encoding on Windows
+
+NVIDIA's chips encode H.264 and HEVC, and from the RTX 40 on also AV1. AMD's and Intel's don't encode here on Windows yet.
+
+- It needs NVIDIA's driver 471.41 or newer, and 522.25 for AV1. That's the usual driver for the card, and nothing more.
+- `open_encoder` takes the first card of NVIDIA's that can do it, or the one in `card`. `find_chips` says for each what it encodes, or why it doesn't.
+- Pictures come from the computer's memory. Those that are on the card already can't be shared on Windows.
+- With AV1, the driver chooses how far the bitrate goes up where pictures need it. With a limit from here, an RTX 5090 always went up to that with noise in 1920 by 1080 at 60 pictures a second and a keyframe every 2 seconds: 32 Mbit a second instead of 20. With the driver's own, it was 20.
+
+How many pictures a second, one encoder at a time:
+
+| | RTX 5090 | RTX 3090 Ti |
 |---|---|---|
-| 1920 by 1080 in H.264 | 4.0 ms | 4.8 ms |
-| 1920 by 1080 in HEVC, VP9 and AV1 | 2 to 3 ms | 3 ms |
-| 3840 by 2160 in VP9 and AV1 | 9 to 11 ms | 8 to 9 ms |
-| 3840 by 2160 in HEVC and AV1 with 10 bits | 11 to 15 ms | 14 to 17 ms |
+| 1920 by 1080 in H.264, HEVC and AV1 | 613, 519 and 706 | 489, 428 and no AV1 |
+| 3840 by 2160 in H.264, HEVC and AV1 | 161, 144 and 187 | 127, 116 and no AV1 |
 
-### What was tried
+### What was tried on Windows
 
 | On Windows 11, through Direct3D 11 | Radeon RX 7900 XTX (driver 26.12.1) | Intel Arrow Lake (driver 32.0.101.8331) |
 |---|---|---|
 | Decoding H.264, HEVC, VP9 and AV1 | Yes: 58 made films and 930 samples. All that the chip did was the very same as with the decoders here, but for one sample with slice groups, which isn't read right here, and for damaged parts | Yes, the same |
 | HEVC, VP9 and AV1 with 10 bits, jumps, sizes that change, and damage on the way | Yes | Yes |
 
-A chip of NVIDIA should do it in the same way on Windows, but none was tried.
+| With NVIDIA's chips, driver 621.47 | GeForce RTX 5090, Windows 11 | GeForce RTX 3090 Ti, Windows 10 |
+|---|---|---|
+| Decoding H.264, HEVC, VP9 and AV1, the last three also with 10 bits | Yes: 58 made films. All that the chip did was the very same as with the decoders here. One in AV1 was wrong at first, and right in a trial of what's done now | Yes: 67 made films, with the very same pictures |
+| Encoding H.264 and HEVC | Yes: six sizes and ways, keyframes when asked for, and bitrates within 12 % | Yes, the same |
+| Encoding AV1 | Yes, also next to H.264. Its bitrate was only right in a trial of what's done now | It has no encoder for AV1 |
+| Jumps, and damage on the way | Not yet | Not yet |
+
+People with such cards tried them with [`nvenc-test.zip`](development.md#testing).

@@ -9,7 +9,7 @@
 
 ## Adding another chip
 
-`src/decoder.blood` and `src/encoder.blood` don't know any chip. They keep pictures in order, wait for keyframes, and hand the work to a maker: `mac_decoder.blood`, `nvidia_decoder.blood`, `va_decoder.blood`, `va_encoder.blood`, `dx_decoder.blood`, or a decoder here. A new one, such as an encoder for Windows, needs a file of its own for each, its calls in the bundle `Chip`, and a line where the others are chosen and called. If it keeps pictures where they can be shown without copying, that's another kind of `Place`.
+`src/decoder.blood` and `src/encoder.blood` don't know any chip. They keep pictures in order, wait for keyframes, and hand the work to a maker: `mac_decoder.blood`, `nvidia_decoder.blood`, `va_decoder.blood`, `va_encoder.blood`, `dx_decoder.blood`, or a decoder here. A new one, such as an encoder for AMD's chips on Windows, needs a file of its own for each, its calls in the bundle `Chip`, and a line where the others are chosen and called. If it keeps pictures where they can be shown without copying, that's another kind of `Place`.
 
 ## Testing
 
@@ -20,7 +20,7 @@ test/nvidia/build CC aarch64 build/driver       # or x86_64
 test/nvidia/check.py arm64 build/linux build/driver   # with `decode` and `encode` for Linux in build/linux
 ```
 
-For Windows, `test/nvidia/build-windows DIR` makes that driver from WSL, and `decode` and `encode` that take it, in a folder on a Windows drive. The top of it says what it needs. Only these two do: Angiogram itself takes NVIDIA's driver from nowhere but Windows' own folder. `NVFAKE_CARDS` says which graphics cards are to be NVIDIA's:
+For Windows, `test/nvidia/build-windows DIR` makes that driver from WSL, and `decode`, `encode` and `nvenc` that take it, in a folder on a Windows drive. The top of it says what it needs. Only these three do: Angiogram itself takes NVIDIA's driver from nowhere but Windows' own folder. `NVFAKE_CARDS` says which graphics cards are to be NVIDIA's:
 
 ```sh
 NVFAKE_CARDS=1 WSLENV=NVFAKE_CARDS ./encode.exe out.h264 < in.y4m

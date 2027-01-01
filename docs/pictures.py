@@ -113,8 +113,8 @@ ROWS = [
     ("", "MPEG-4, VC-1", "blood", "chip", "blood", "blood"),
     ("", "MPEG-2", "macos", "chip", "", ""),
     ("DEINTERLACE", "", "blood", "blood", "blood", "blood"),
-    ("ENCODE", "H.264, HEVC", "chip", "chip", "chip", ""),
-    ("", "AV1", "", "chip", "chip", ""),
+    ("ENCODE", "H.264, HEVC", "chip", "chip", "chip", "chip, NVIDIA"),
+    ("", "AV1", "", "chip", "chip", "chip, NVIDIA"),
 ]
 def support():
     out, y, left, step, w = [], 58, 420, 208, 184
