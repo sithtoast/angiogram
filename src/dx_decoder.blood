@@ -19,9 +19,9 @@ linear struct DxDecoder {
     work: u64,
     pictures: Vec<u64>,
     copy: u64,
-    /// How each of the pictures is written to, and how large what's in them is and where that begins.
+    /// How each of the pictures is written to, how large what's in them is and where that begins, and how wide it's stored.
     views: Vec<u64>,
-    sizes: Vec<[u64; 4]>,
+    sizes: Vec<[u64; 5]>,
     room: [u64; 2],
     bits: u64,
     grains: bool,
@@ -95,9 +95,12 @@ fn DxDecoder.step(mut d: DxDecoder, s: VaStep, data: [u8]) -> u64 needs { Dx } f
     if s.first && !(fits && d.room == dx_room(d.codec, s.most)) { d.end_work(); d.set_up(s)? }
     else if !fits { fail Error { what: "the ${d.link.name()} can't go on with another size here" } }
     let into = d.free(.None)?
-    d.sizes[into] = [s.w, s.h, 0, 0]
+    // AV1 can store a picture narrower than it's shown, by 8 to 9 up to 8 to 16. The card has to know that of those that others are made from.
+    // With their full width, NVIDIA's driver takes over movements from the wrong places.
+    let by = if d.codec == .Av1 { s.about[680].to_u64() } else { 8 }
+    d.sizes[into] = [s.w, s.h, 0, 0, (s.w * 8 + by / 2) / by]
     let kept: [Option<(u64, u64, u64)>; 8] = [.None; 8]
-    if !s.first { for i in 0..8u64 { if d.kept[i] is .Some(n) { kept[i] = .Some((n, d.sizes[n][0], d.sizes[n][1])) } } }
+    if !s.first { for i in 0..8u64 { if d.kept[i] is .Some(n) { kept[i] = .Some((n, d.sizes[n][4], d.sizes[n][1])) } } }
     d.count += 1
     let all = data[s.from..s.to].to_vec()
     let (about, list) = if d.codec == .Av1 { (dx_av1(s.about, s, into, kept), dx_tiles(s.pieces, s.count)) } else {
@@ -169,7 +172,7 @@ fn DxDecoder.step_in_slices(mut d: DxDecoder, s: VaStep, data: [u8]) -> Option<u
     }
     notes.push((DX_PIECES, move list))
     notes.push((DX_DATA, move all))
-    d.sizes[into] = [s.w, s.h, s.x, s.y]
+    d.sizes[into] = [s.w, s.h, s.x, s.y, s.w]
     d.dot = [std.num.max(s.dot[0], 1), std.num.max(s.dot[1], 1)]
     d.hand_over(into, notes, if d.codec == .H264 { d.room[0] / 16 * (d.room[1] / 16) } else { 0 })?
     d.held.push((s.id, into))
@@ -282,7 +285,7 @@ fn DxDecoder.set_up(mut d: DxDecoder, s: VaStep) needs { Dx } fails { Error } {
         code = dx_call(l.video, DX_NEW_VIEW, all, l.room, l.room + 320)
         if code < 0 { fail d.wrong("can't write to its pictures", code) }
         d.views.push(dx_number(l.room + 320))
-        d.sizes.push([0; 4])
+        d.sizes.push([0; 5])
     }
     d.room = room
     d.bits = s.deep
