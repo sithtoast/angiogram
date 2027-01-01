@@ -113,7 +113,7 @@ NVIDIA's chips encode H.264 and HEVC, and from the RTX 40 on also AV1. AMD's and
 - It needs NVIDIA's driver 471.41 or newer, and 522.25 for AV1. That's the usual driver for the card, and nothing more.
 - `open_encoder` takes the first card of NVIDIA's that can do it, or the one in `card`. `find_chips` says for each what it encodes, or why it doesn't.
 - Pictures come from the computer's memory. Those that are on the card already can't be shared on Windows.
-- AV1 is made with a constant bitrate, and H.264 and HEVC with one that goes up where pictures need it. With AV1, NVIDIA's driver didn't keep to the average then: noise in 1920 by 1080, at 60 pictures a second and with a keyframe every 2 seconds, came out with 32 Mbit a second instead of 20 on an RTX 5090, or 13 instead of 4 on an RTX 5070. With a constant one, it was 21 and 4 on the RTX 5090, after a first second or two with more.
+- AV1 is made with a constant bitrate, and H.264 and HEVC with one that goes up where pictures need it. With AV1, NVIDIA's driver didn't keep to the average then: noise in 1920 by 1080, at 60 pictures a second and with a keyframe every 2 seconds, came out with 32 Mbit a second instead of 20 on an RTX 5090, or 13 instead of 4 on an RTX 5070. With a constant one, both cards made 4 when asked for 4, and 21 when asked for 20. The RTX 5070 was also tried with 2, 8 and 50, and made 2.1, 8.3 and 57. That's without the first second, which had up to three times as much.
 
 How many pictures a second, one encoder at a time:
 
@@ -121,7 +121,7 @@ How many pictures a second, one encoder at a time:
 |---|---|---|---|
 | 1920 by 1080 in H.264 and HEVC | 613 and 519 | 662 and 566 | 489 and 428 |
 | 3840 by 2160 in H.264 and HEVC | 161 and 144 | 173 and 152 | 127 and 116 |
-| 1920 by 1080 and 3840 by 2160 in AV1, before it had a constant bitrate | 706 and 187 | 742 and 196 | It has no encoder for AV1 |
+| 1920 by 1080 and 3840 by 2160 in AV1 | 706 and 187, before it had a constant bitrate | 742 and 198 | It has no encoder for AV1 |
 
 ### What was tried on Windows
 
@@ -134,7 +134,7 @@ How many pictures a second, one encoder at a time:
 |---|---|---|---|
 | Decoding H.264, HEVC, VP9 and AV1, the last three also with 10 bits | Yes: 58 made films. All that the chip did was the very same as with the decoders here. One in AV1 was wrong at first, and right in a trial of what's done now | Yes: 67 made films, with the very same pictures | Yes, the same 67 |
 | Encoding H.264 and HEVC | Yes: six sizes and ways, keyframes when asked for, and bitrates within 12 % | Yes, the same | Yes, the same |
-| Encoding AV1 | Yes, also next to H.264. The constant bitrate was only tried by itself | Yes, also next to H.264, but not yet with the constant bitrate | It has no encoder for AV1 |
+| Encoding AV1 | Yes, also next to H.264. The constant bitrate was only tried by itself | Yes, also next to H.264, and with the constant bitrate | It has no encoder for AV1 |
 | Jumps, and damage on the way | Not yet | Not yet | Not yet |
 
 People with such cards tried them with [`nvenc-test.zip`](development.md#testing).
