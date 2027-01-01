@@ -99,11 +99,10 @@ try:
         out, said, code, log, _ = windows("decode", "chip", say=say); text = out.decode().replace("\r", "").replace("Codec.", "")
         check(code == 0 and text.strip().endswith(want) and not misused(log), f"the chip says what it can do{say and ' with ' + repr(say)}", f"{code} {text} {said} {misused(log)[:3]}")
     # The program for people with a real card, whose report goes to where it's started.
-    for say, found, both in (("newchip", "doesn't mind the version", 2), ("newchip strict", "only begins with the version that its list was last asked for with", 2), ("", "doesn't begin with either", 0)):
-        _, said, code, log, _ = windows("nvenc", "pretend", "versions", say=say)
-        check(code == 0 and found in said and said.count("ok   ") == both and "BAD" not in said and not misused(log), f"the program for real cards finds out about versions with {say!r}", f"{code} {said[-600:]} {misused(log)[:3]}")
-    _, said, code, log, _ = windows("nvenc", "pretend", "av1", say="newchip strict")
-    check(code == 0 and "By itself, Angiogram doesn't begin" in said and said.count("ok   ") == 9 and "BAD" not in said and not misused(log), "the program for real cards tries AV1 with a strict driver", f"{code} {said[-600:]} {misused(log)[:3]}")
+    # The driver only begins with the version that it was last asked for, unless it's told to take any.
+    for say, lines, found in (("newchip", 6, "AV1 at the same time: 40 of 40"), ("newchip anylist", 6, "AV1 at the same time: 40 of 40"), ("", 0, "has no encoder for AV1")):
+        _, said, code, log, _ = windows("nvenc", "pretend", "both", say=say)
+        check(code == 0 and found in said and said.count("ok   ") == lines and "BAD" not in said and not misused(log), f"H.264 and AV1 by turns and at once{say and ' with ' + repr(say)}", f"{code} {said[-600:]} {misused(log)[:3]}")
     for codec, lines in (("h264", 11), ("hevc", 10), ("av1", 9)):
         _, said, code, log, _ = windows("nvenc", "pretend", codec, say="newchip")
         check(code == 0 and said.count("ok   ") == lines and "BAD" not in said and not misused(log), f"the program for real cards goes through with {codec}", f"{code} {[l for l in said.splitlines() if 'BAD' in l][:3]} {misused(log)[:3]}")

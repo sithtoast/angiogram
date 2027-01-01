@@ -1,14 +1,14 @@
-A test of NVIDIA's video encoder with Angiogram
-===============================================
+A test of NVIDIA's video chips with Angiogram
+=============================================
 
 Thank you for trying this!
 
 Angiogram is an open package for the language Blood that decodes and encodes
 video: https://github.com/sithtoast/angiogram
 On Windows, it can now encode with NVIDIA's chips. H.264 and HEVC worked with
-the first real card, a GeForce RTX 5090, but AV1 didn't begin. I have no such
-card myself. This program shows why AV1 doesn't begin, and whether the rest
-works with yours.
+the first real card, a GeForce RTX 5090. AV1 didn't begin, and decoding AV1
+ended the program. Both should be right now, but I have no such card myself.
+This test shows whether it all works with yours.
 
 What you need
 -------------
@@ -31,7 +31,8 @@ repository above. test/windows/nvenc/build says how.
 What it does, and what it doesn't
 ---------------------------------
 It draws moving test pictures, encodes them as H.264, HEVC and AV1 with your
-card, decodes them again and compares. It installs nothing, needs no
+card, decodes them again and compares. It also decodes the short test films
+in the folder "films" with the card. It installs nothing, needs no
 administrator, doesn't use the network, and reads none of your files. It only
 writes into its own folder. Delete that folder, and all of it is gone.
 
@@ -39,7 +40,6 @@ What's in the report
 --------------------
 - the version of Windows
 - which graphics cards there are, and NVIDIA's driver version and memory
-- what the driver answers when AV1 is begun in different ways
 - for each test: whether it went well, how good the pictures were, and how
   fast it was
 

@@ -54,7 +54,7 @@ films.exe 1 again film.ivf    # jumps around
 films.exe 1 broken film.ivf   # damages it, and sees whether it's right again afterwards
 ```
 
-`test/windows/nvenc/build DIR` makes `nvenc-test.zip`, for people with an NVIDIA card. `run.cmd` in it encodes test pictures with the card, decodes them with the decoders here and with the card, and writes `report.txt`. Its first part finds out whether the driver minds which version its list of functions was last asked for with, by asking for it itself. `README.txt` tells them what it does. `check_windows.py` runs the same program with the made-up driver.
+`test/windows/nvenc/build DIR FILMS` makes `nvenc-test.zip`, for people with an NVIDIA card. `run.cmd` in it encodes test pictures with the card, decodes them with the decoders here and with the card, decodes the films from `films.py` too, and writes `report.txt`. `README.txt` tells them what it does. `check_windows.py` runs the same program with the made-up driver.
 
 Try one program at a time with a Radeon. `blood test` starts many, and then some of its tests with the chip can fail there.
 
