@@ -250,7 +250,7 @@ fn try_card(j: Job, mut bad: u64) needs { angiogram.Chip, std.sys.Clock, std.sys
     // Noise takes all the bits that there are.
     say("     bitrates ...")
     let noisy = some(1920, 1080, 16, 60)
-    for mbit in [4u64, 20] {
+    for mbit in [4u64, 8, 20] {
         try {
             let t = encoded(angiogram.Options { bitrate: mbit * 1000000, key_seconds: 2, ..options(j, 1920, 1080) }, noisy, 300)?
             // The first second may have more.
