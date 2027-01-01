@@ -209,7 +209,9 @@ fn NvidiaEncoder.set_up(mut e: NvidiaEncoder) needs { Nvidia } fails { Error } {
     let rate = c + 40
     put_u32(rate + 4, 1)
     put_u32(rate + 20, bits)
-    put_u32(rate + 24, bits / 2 * 3)
+    // For AV1, the driver chooses how far. With a limit from here, a GeForce RTX 5090 always went up to it with noisy video in HD that had a
+    // keyframe every 2 seconds: 32 Mbit a second instead of 20.
+    put_u32(rate + 24, if av1 { 0 } else { bits / 2 * 3 })
     put_u32(rate + 28, bits * 2)
     put_u32(rate + 32, 0)
     // More bits for smooth areas, where mistakes are seen first. And no looking ahead, which would keep pictures back.

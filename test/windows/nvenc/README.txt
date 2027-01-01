@@ -5,9 +5,8 @@ Thank you for trying this!
 
 Angiogram is an open package for the language Blood that decodes and encodes
 video: https://github.com/sithtoast/angiogram
-On Windows, it can now encode with NVIDIA's chips. H.264 and HEVC worked with
-the first real card, a GeForce RTX 5090. AV1 didn't begin, and decoding AV1
-ended the program. Both should be right now, but I have no such card myself.
+On Windows, it can now encode with NVIDIA's chips. H.264, HEVC and AV1 worked
+with the first real card, a GeForce RTX 5090, but I have no such card myself.
 This test shows whether it all works with yours.
 
 What you need

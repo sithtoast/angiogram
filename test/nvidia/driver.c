@@ -451,7 +451,7 @@ static int initialize(Session *s, const char *i) {
     if (!same(c + AT(NV_ENC_CONFIG, profileGUID, 4), s->av1 ? &AV1_MAIN : s->hevc ? &MAIN : &HIGH)) MISUSE("a wrong profile");
     const char *r = c + AT(NV_ENC_CONFIG, rcParams, 40), *o = c + AT(NV_ENC_CONFIG, encodeCodecConfig, 168); s->gop = U32(c, 20); s->between = U32(c, 24) - 1;
     if (U32(c, 32) != 1 || U32(r, AT(NV_ENC_RC_PARAMS, rateControlMode, 4)) != 1 || !(U32(r, 36) & 8) || U32(r, 36) & 32 || U16(r, 90)) MISUSE("another control of the bitrate than expected");
-    unsigned a = U32(r, AT(NV_ENC_RC_PARAMS, averageBitRate, 20)), m = U32(r, AT(NV_ENC_RC_PARAMS, maxBitRate, 24)), v = U32(r, AT(NV_ENC_RC_PARAMS, vbvBufferSize, 28)); if (m < a || v < a || !a) MISUSE("bitrates %u %u %u", a, m, v);
+    unsigned a = U32(r, AT(NV_ENC_RC_PARAMS, averageBitRate, 20)), m = U32(r, AT(NV_ENC_RC_PARAMS, maxBitRate, 24)), v = U32(r, AT(NV_ENC_RC_PARAMS, vbvBufferSize, 28)); if ((s->av1 ? m != 0 : m < a) || v < a || !a) MISUSE("bitrates %u %u %u", a, m, v);
     const char *u; if (s->av1) {
         if (U32(o, 16) != (1 << 5 | 1 << 7)) MISUSE("bits of AV1 %x", U32(o, 16)); if (U32(o, AT12(NV_ENC_CONFIG_AV1, idrPeriod, 20)) != (unsigned)s->gop) MISUSE("another idrPeriod"); if (s->between) MISUSE("reordering for AV1"); s->repeat = 1;
         if (AT12(NV_ENC_CONFIG_AV1, colorPrimaries, 68) != 44 + 24 || AT12(NV_ENC_CONFIG_AV1, transferCharacteristics, 72) != 44 + 28 || AT12(NV_ENC_CONFIG_AV1, matrixCoefficients, 76) != 44 + 32 || U32(o, AT12(NV_ENC_CONFIG_AV1, colorRange, 80))) MISUSE("other colours for AV1"); u = o + 44;
