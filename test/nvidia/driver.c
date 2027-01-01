@@ -13,7 +13,8 @@
    "nob" (no reordering), "damage" (every tenth picture is broken), "slow" (the encoder takes 5 ms for each), "older" (only decodes MPEG-2,
    H.264 and HEVC), "eight" (only 8 bits), "nomemory" (no decoder can be made), "dies" (decoding is refused after 25 pictures), "blind"
    (pictures can't be had after 25), "newchip" (encodes AV1, too), "firstbroken" (the first of several chips can't be used),
-   "strict" (the encoder only begins with the version that its list was last asked for with, as a real driver was reported to do).
+   "anylist" (the encoder begins with any version. Without that, it's only the one that its list was last asked for with, as a real driver
+   has it: 621.47 with a GeForce RTX 5090).
 
    On Windows, NVFAKE_CARDS says which graphics cards it takes for NVIDIA's, as `find_chips` numbers them: "2,1" makes the second one the
    driver's first chip, and the first one its second. Without it, there's one chip that's none of Windows's cards. */
@@ -423,7 +424,7 @@ static int check_context(const char *f) { if (!nvfake_current()) MISUSE("%s with
 static uint32_t last_list;
 static int open_session(const char *w, void **out) {
     (void)SIZE(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, 1552); check_context("OpenEncodeSessionEx"); *out = NULL;
-    int newer = U32(w, 0) == N1(1); if (is("strict") && last_list != (newer ? N1(2) : V1(2))) { NOTE("refused: the list was last asked for with another version"); return 15; } if (!newer && U32(w, 0) != V1(1)) { MISUSE("version of the session %x", U32(w, 0)); return 15; }
+    int newer = U32(w, 0) == N1(1); if (!is("anylist") && last_list != (newer ? N1(2) : V1(2))) { NOTE("refused: the list was last asked for with another version"); return 15; } if (!newer && U32(w, 0) != V1(1)) { MISUSE("version of the session %x", U32(w, 0)); return 15; }
     if (U32(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, deviceType, 4)) != 1 || !PTR(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, device, 8)) || U32(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, apiVersion, 24)) != (newer ? 12 : 16777227)) { MISUSE("a wrong device or version"); return 4; }
     Session *s = calloc(1, sizeof *s); s->newer = newer; sessions++; *out = s; if (is("nosession")) return 10; return 0;
 }
