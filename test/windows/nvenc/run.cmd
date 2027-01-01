@@ -11,7 +11,7 @@ ver >> report.txt
 echo The graphics card, its driver, and how much memory it has: >> report.txt
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader >> report.txt 2>&1
 rem Each kind of video by itself: if a driver takes the program down, the others are still tried.
-for %%k in (cards h264 hevc av1) do (
+for %%k in (cards versions h264 hevc av1) do (
     .\nvenc.exe %%k
     if not !errorlevel! == 0 >> report.txt echo ^(%%k ended with !errorlevel!^)
 )

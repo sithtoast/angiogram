@@ -4,4 +4,5 @@ Package {
     entry: "angiogram.nvenc.main"
     caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
     deps: [Dep { name: "angiogram", allow_ffi: true }]
+    ffi: Ffi { symbols: ["angiogram_NvEncodeAPICreateInstance", "angiogram_NvEncodeAPIGetMaxSupportedVersion"] }
 }

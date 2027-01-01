@@ -12,7 +12,8 @@
    NVFAKE says what's different, as words: "nochip", "old", "nompeg2", "noencoder", "nosession", "small" (nothing over 1000 dots),
    "nob" (no reordering), "damage" (every tenth picture is broken), "slow" (the encoder takes 5 ms for each), "older" (only decodes MPEG-2,
    H.264 and HEVC), "eight" (only 8 bits), "nomemory" (no decoder can be made), "dies" (decoding is refused after 25 pictures), "blind"
-   (pictures can't be had after 25), "newchip" (encodes AV1, too), "firstbroken" (the first of several chips can't be used).
+   (pictures can't be had after 25), "newchip" (encodes AV1, too), "firstbroken" (the first of several chips can't be used),
+   "strict" (the encoder only begins with the version that its list was last asked for with, as a real driver was reported to do).
 
    On Windows, NVFAKE_CARDS says which graphics cards it takes for NVIDIA's, as `find_chips` numbers them: "2,1" makes the second one the
    driver's first chip, and the first one its second. Without it, there's one chip that's none of Windows's cards. */
@@ -419,9 +420,10 @@ static int check_context(const char *f) { if (!nvfake_current()) MISUSE("%s with
 #define N2(s) (N1(s) | 1u << 31)
 #define VERSION(old, new) (s->newer ? (new) : (old))
 
+static uint32_t last_list;
 static int open_session(const char *w, void **out) {
     (void)SIZE(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, 1552); check_context("OpenEncodeSessionEx"); *out = NULL;
-    int newer = U32(w, 0) == N1(1); if (!newer && U32(w, 0) != V1(1)) { MISUSE("version of the session %x", U32(w, 0)); return 15; }
+    int newer = U32(w, 0) == N1(1); if (is("strict") && last_list != (newer ? N1(2) : V1(2))) { NOTE("refused: the list was last asked for with another version"); return 15; } if (!newer && U32(w, 0) != V1(1)) { MISUSE("version of the session %x", U32(w, 0)); return 15; }
     if (U32(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, deviceType, 4)) != 1 || !PTR(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, device, 8)) || U32(w, AT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, apiVersion, 24)) != (newer ? 12 : 16777227)) { MISUSE("a wrong device or version"); return 4; }
     Session *s = calloc(1, sizeof *s); s->newer = newer; sessions++; *out = s; if (is("nosession")) return 10; return 0;
 }
@@ -537,7 +539,7 @@ static const char *last(Session *s) { (void)s; return mistake; }
 
 OUT int NvEncodeAPIGetMaxSupportedVersion(uint32_t *v) { *v = is("old") ? 10 << 4 : 13 << 4; return 0; }
 OUT int NvEncodeAPICreateInstance(char *l) {
-    (void)SIZE(NV_ENCODE_API_FUNCTION_LIST, 2552); if (U32(l, 0) != V1(2)) { MISUSE("version of the list %x", U32(l, 0)); return 15; }
+    (void)SIZE(NV_ENCODE_API_FUNCTION_LIST, 2552); last_list = U32(l, 0); if (U32(l, 0) != V1(2) && U32(l, 0) != N1(2)) { MISUSE("version of the list %x", U32(l, 0)); return 15; }
 #define F(name, at, f) PTR(l, AT(NV_ENCODE_API_FUNCTION_LIST, name, at)) = f
     F(nvEncGetEncodeGUIDCount, 16, guid_count); F(nvEncGetEncodeGUIDs, 40, guids); F(nvEncGetEncodeCaps, 64, caps); F(nvEncInitializeEncoder, 96, initialize); F(nvEncCreateInputBuffer, 104, new_in); F(nvEncDestroyInputBuffer, 112, end_in);
     F(nvEncCreateBitstreamBuffer, 120, new_out); F(nvEncDestroyBitstreamBuffer, 128, end_out); F(nvEncEncodePicture, 136, encode); F(nvEncLockBitstream, 144, lock_out); F(nvEncUnlockBitstream, 152, unlock_out); F(nvEncLockInputBuffer, 160, lock_in); F(nvEncUnlockInputBuffer, 168, unlock_in);
