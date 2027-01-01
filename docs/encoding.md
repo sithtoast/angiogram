@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-A video chip encodes: on a Mac, and on Linux with NVIDIA, AMD or Intel. On Windows, nothing is encoded yet.
+A video chip encodes: on a Mac, on Linux with NVIDIA, AMD or Intel, and on Windows with NVIDIA. [Video chips](chips.md) says what each of them needs.
 
 ```blood
 let e = angiogram.open_encoder(angiogram.Options { width: 1920, height: 1080, bitrate: 6000000 })?
@@ -29,6 +29,7 @@ while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 
 ## Options
 
+- `bitrate` is an average. Where pictures need it, there are more bits for a while. NVIDIA's chips go up to one and a half times as many. Only AV1 is made with a constant bitrate there: in films that are hard to encode, just the first second or two can have two to three times as many.
 - `codec: .Av1` makes AV1 where the chip can. `reorder` does nothing for it, and each packet is as in an `.obu` file.
 - `reorder` looks better for the same bits and adds delay. Then go by `decode_at` for the order.
 - `live` asks the chip to keep up. A Mac's may leave pictures out, and `missing` says how many. With NVIDIA's, one picture stays under way instead of three.
@@ -37,6 +38,7 @@ while e.take()? is .Some(p) { send(p.data, p.at, p.key) }
 ## When it isn't possible
 
 - There's no encoder here that works without a chip, so `open_encoder` fails instead.
+- On Windows, AMD's and Intel's chips don't encode here yet, and `open_encoder` says so. With several graphics cards, it takes the first of NVIDIA's that can do it, or the one in `card`.
 - NVIDIA's driver only allows so many encoders at once on most chips. `open_encoder` says so when there's no room for another.
 
 ## Pictures that are on the card already

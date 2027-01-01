@@ -2,7 +2,10 @@
 ///
 ///   nvenc cards                 which graphics cards there are, and what they can do
 ///   nvenc h264|hevc|av1         encodes test pictures with each NVIDIA card, and looks at what comes out
-///   nvenc pretend h264|hevc|av1 the same with the made-up driver, whose HEVC and AV1 can't be decoded
+///   nvenc both                  encodes H.264 and AV1 by turns, and at the same time
+///   nvenc decode h264|hevc|av1  decodes what the card encoded with the card itself, and compares that with the decoder here
+///   nvenc numbers               only the numbers of the NVIDIA cards, for run.cmd
+///   nvenc pretend ...           the same with the made-up driver, whose HEVC and AV1 can't be decoded
 ///
 /// It draws its pictures itself, reads nothing, and sends nothing anywhere. Each line is written at once, so if a driver takes the program
 /// down with it, the last line says what it was at. If what comes out is wrong, its beginning is kept in a file whose name begins with "bad".
@@ -209,7 +212,6 @@ fn try_one(j: Job, what: str, o: angiogram.Options, count: u64, mut bad: u64) ne
         let (right, how) = if t.packets.is_empty() { (false, "nothing came out") } else if j.real() { compared(j.codec, t, all, o.width, o.height) } else { (true, "not decoded") }
         tell(whole && right, "$what, ${o.width} by ${o.height}: ${t.packets.len()} of $count pictures, $how${if turns { "" } else { ", in a wrong order" }}${if o.reorder { if moved { ", reordered" } else { ", not reordered" } } else { "" }}", mut bad)
         if !(whole && right) { keep(j, t, "${what.split(" ")[0]}-${o.width}") }
-        else if !j.pretend { let (same, said) = by_card(j, t); tell(same, "  the card decodes it, too: $said", mut bad) }
     } catch { angiogram.Error { what: why, code } => tell(false, "$what, ${o.width} by ${o.height}: $why ($code)", mut bad) }
 }
 
@@ -248,7 +250,7 @@ fn try_card(j: Job, mut bad: u64) needs { angiogram.Chip, std.sys.Clock, std.sys
     // Noise takes all the bits that there are.
     say("     bitrates ...")
     let noisy = some(1920, 1080, 16, 60)
-    for mbit in [4u64, 20] {
+    for mbit in [4u64, 8, 20] {
         try {
             let t = encoded(angiogram.Options { bitrate: mbit * 1000000, key_seconds: 2, ..options(j, 1920, 1080) }, noisy, 300)?
             // The first second may have more.
@@ -287,6 +289,56 @@ fn try_card(j: Job, mut bad: u64) needs { angiogram.Chip, std.sys.Clock, std.sys
     Vec.drain_with(move open) { move e => angiogram.Encoder.close(move e) }
 }
 
+/// Has the card decode what it encoded.
+fn try_decoder(j: Job, mut bad: u64) needs { angiogram.Chip, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    for size in [(1920u64, 1080u64, 30u64), (1366, 770, 30), (3840, 2160, 8)] {
+        let (w, h, count) = size
+        say("     ${j.name()} made by the card and decoded by the card, $w by $h ...")
+        try {
+            let t = encoded(options(j, w, h), some(w, h, count), count)?
+            let (same, said) = by_card(j, t)
+            tell(same, "the card decodes its ${j.name()}, $w by $h: $said", mut bad)
+            if !same { keep(j, t, "decoded-$w") }
+        } catch { angiogram.Error { what, code } => tell(false, "${j.name()}, $w by $h: $what ($code)", mut bad) }
+    }
+}
+
+/// Begins H.264 and AV1 by turns, and then encodes both at once: the driver has to be asked for AV1 in another version.
+fn try_both(card: u64, pretend: bool, mut bad: u64) needs { angiogram.Chip, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let one = Job { codec: .H264, card, pretend }
+    let two = Job { codec: .Av1, card, pretend }
+    for j in [one, two, one, two] {
+        try { let e = angiogram.open_encoder(options(j, 640, 360))?; e.close(); tell(true, "${j.name()} begins", mut bad) }
+        catch { angiogram.Error { what, code } => tell(false, "${j.name()} doesn't begin: $what ($code)", mut bad) }
+    }
+    say("     both at once ...")
+    let all = some(1280, 720, 40)
+    let a = Tried { packets: [], handed: [], waited: [], all: 0, missing: 0 }
+    let b = Tried { packets: [], handed: [], waited: [], all: 0, missing: 0 }
+    try {
+        let e = angiogram.open_encoder(options(one, 1280, 720))?
+        defer e.close()
+        let f = angiogram.open_encoder(options(two, 1280, 720))?
+        defer f.close()
+        for n in 0..40u64 {
+            // Another one that begins on the way mustn't disturb them.
+            if n == 20 { let g = angiogram.open_encoder(options(one, 640, 360))?; g.close() }
+            e.push(all[n], n.to_i64() * 1500)?
+            f.push(all[n], n.to_i64() * 1500)?
+            while e.take()? is .Some(p) { a.packets.push(move p) }
+            while f.take()? is .Some(p) { b.packets.push(move p) }
+        }
+        e.finish()?
+        f.finish()?
+        while e.take()? is .Some(p) { a.packets.push(move p) }
+        while f.take()? is .Some(p) { b.packets.push(move p) }
+        let (right, how) = compared(.H264, a, all, 1280, 720)
+        tell(a.packets.len() == 40 && right, "H.264 at the same time: ${a.packets.len()} of 40 pictures, $how", mut bad)
+        let (fine, other) = if two.real() { compared(.Av1, b, all, 1280, 720) } else { (true, "not decoded") }
+        tell(b.packets.len() == 40 && fine, "AV1 at the same time: ${b.packets.len()} of 40 pictures, $other", mut bad)
+    } catch { angiogram.Error { what, code } => tell(false, "both at once: $what ($code)", mut bad) }
+}
+
 fn listed(all: Vec<angiogram.Codec>) -> str {
     let s = ""
     for c in all { let n = match c { .H264 => "H.264", .Hevc => "HEVC", .Av1 => "AV1", .Vp9 => "VP9", _ => "?" }; s = if s == "" { n.clone() } else { "$s, $n" } }
@@ -295,9 +347,10 @@ fn listed(all: Vec<angiogram.Codec>) -> str {
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    let pretend = args.len() == 2 && args[0] == "pretend"
+    let pretend = args.len() > 1 && args[0] == "pretend"
+    let decode = args.len() > 1 && args[args.len() - 2] == "decode"
     let what = if args.is_empty() { "" } else { args[args.len() - 1].clone() }
-    if what != "cards" && what != "h264" && what != "hevc" && what != "av1" { std.sys.Stdio.eprintln("usage: nvenc cards|h264|hevc|av1"); return 2 }
+    if what != "cards" && what != "both" && what != "numbers" && what != "h264" && what != "hevc" && what != "av1" { std.sys.Stdio.eprintln("usage: nvenc cards|both|h264|hevc|av1|decode h264|decode hevc|decode av1"); return 2 }
     let bad: u64 = 0
     provide { angiogram.Chip, std.tasks.PoolTasks } {
         let all = try { angiogram.find_chips()? } catch { angiogram.Error { what: why, code } => { say("BAD  $why ($code)"); return 1 } }
@@ -305,11 +358,24 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
             for c in all { say("card ${c.card}: ${c.name}, decodes ${listed(c.decodes)}, encodes ${listed(c.encodes)}${if c.trouble == "" { "" } else { " (${c.trouble})" }}") }
             return 0
         }
+        if what == "numbers" { for c in all { if !c.encodes.is_empty() || c.name.contains("NVIDIA") { try { std.sys.Stdio.write_out(std.bytes.of_str("${c.card}\n"))? } catch { std.sys.IoError { .. } => return 1 } } }; return 0 }
+        if what == "both" {
+            for c in all {
+                if c.encodes.is_empty() { continue }
+                say("\r\nH.264 and AV1 with card ${c.card}, ${c.name}")
+                if c.encodes.contains(.Av1) { try_both(c.card, pretend, mut bad) } else {
+                    // `find_chips` doesn't say why.
+                    let why = try { angiogram.open_encoder(options(Job { codec: .Av1, card: c.card, pretend }, 640, 360))?.close(); "but it begins all the same" } catch { angiogram.Error { what: other, code } => "$other ($code)" }
+                    say("     it isn't said to encode AV1: $why")
+                }
+            }
+            return if bad == 0 { 0 } else { 1 }
+        }
         let codec: angiogram.Codec = match what { "h264" => .H264, "hevc" => .Hevc, _ => .Av1 }
         let any = false
         for c in all {
             let j = Job { codec, card: c.card, pretend }
-            if c.encodes.contains(codec) { any = true; say("\r\n${j.name()} with card ${c.card}, ${c.name}"); try_card(j, mut bad) }
+            if c.encodes.contains(codec) { any = true; say("\r\n${j.name()} with card ${c.card}, ${c.name}"); if decode { try_decoder(j, mut bad) } else { try_card(j, mut bad) } }
             else if !c.encodes.is_empty() { any = true; say("\r\n${j.name()}: card ${c.card}, ${c.name}, has no encoder for it") }
         }
         if !any { say("${match codec { .H264 => "H.264", .Hevc => "HEVC", _ => "AV1" }}: no graphics card here can encode"); return 1 }

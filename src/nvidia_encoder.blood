@@ -35,11 +35,11 @@ priv const NVIDIA_PRESET: (u64, u64) = (0x4862df0690a7b826, 0x8186a0736dcdd2b9)
 
 /// The versions of what's handed over. Everything lies in the same places in both that are used here.
 @derive(Copy)
-priv struct Versions { all: u32, first: u32, preset: u32, config: u32, setup: u32, picture: u32, output: u32 }
+priv struct Versions { all: u32, list: u32, first: u32, preset: u32, config: u32, setup: u32, picture: u32, output: u32 }
 /// 11.1, which many drivers know.
-priv const NVIDIA_11: Versions = Versions { all: NVIDIA_VERSION, first: FIRST_VERSION, preset: 4043571211, config: 4043767819, setup: 4043636747, picture: 4043571211, output: FIRST_VERSION }
+priv const NVIDIA_11: Versions = Versions { all: NVIDIA_VERSION, list: LIST_VERSION, first: FIRST_VERSION, preset: 4043571211, config: 4043767819, setup: 4043636747, picture: 4043571211, output: FIRST_VERSION }
 /// 12.0, the first with AV1.
-priv const NVIDIA_12: Versions = Versions { all: 12, first: 1879113740, preset: 4026793996, config: 4027056140, setup: 4026859532, picture: 4026925068, output: 1879179276 }
+priv const NVIDIA_12: Versions = Versions { all: 12, list: 1879179276, first: 1879113740, preset: 4026793996, config: 4027056140, setup: 4026859532, picture: 4026925068, output: 1879179276 }
 
 /// Those for a kind of video.
 priv fn versions_for(codec: Codec) -> Versions { if codec == .Av1 { NVIDIA_12 } else { NVIDIA_11 } }
@@ -66,6 +66,17 @@ priv fn encoder_says(code: i32) -> str {
     }
 }
 
+/// Asks the driver for its list of functions in this version once more. They're the same ones as before, so it's dropped.
+priv fn nvidia_list(version: u32) -> i32 needs { Nvidia } {
+    if !(std.os.target() is .Linux || std.os.target() is .Windows) { return 999 }
+    let calls = Nvidia.room(1, 2552)
+    if calls == 0 { return 10 }
+    put_u32(calls, version)
+    let made = Nvidia.encoder_list(calls)
+    Nvidia.give_back(calls)
+    made
+}
+
 /// Begins work with the driver's encoder. Nothing is set up yet.
 priv fn nvidia_session(l: NvidiaLink, v: Versions) -> u64 needs { Nvidia } fails { Error } {
     if !(std.os.target() is .Linux || std.os.target() is .Windows) { fail Error { what: "this needs Linux or Windows" } }
@@ -82,7 +93,9 @@ priv fn nvidia_session(l: NvidiaLink, v: Versions) -> u64 needs { Nvidia } fails
     put_u32(wish + 24, v.all)
     let session: u64 = 0
     l.enter()
-    let made = Nvidia.new_encoder(wish, mut session)
+    // The driver only begins with the version that its list was last asked for with, by anyone in this program. Those that have begun go on.
+    let made = nvidia_list(v.list)
+    if made == 0 { made = Nvidia.new_encoder(wish, mut session) }
     // The driver asks for that even if it went wrong.
     if made != 0 && session != 0 { let _ = Nvidia.end_encoder(session) }
     l.leave()
@@ -194,7 +207,9 @@ fn NvidiaEncoder.set_up(mut e: NvidiaEncoder) needs { Nvidia } fails { Error } {
     put_u32(c + 32, 1)
     // The bitrate can go up by half where a picture needs it, and two seconds are made up for.
     let rate = c + 40
-    put_u32(rate + 4, 1)
+    // But AV1 has a constant one, which is 2. Otherwise, noisy video in HD with a keyframe every 2 seconds came out far too large: always as much
+    // as the limit with a GeForce RTX 5090, and 13 Mbit a second instead of 4 with an RTX 5070 that had no limit.
+    put_u32(rate + 4, if av1 { 2 } else { 1 })
     put_u32(rate + 20, bits)
     put_u32(rate + 24, bits / 2 * 3)
     put_u32(rate + 28, bits * 2)

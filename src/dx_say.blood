@@ -191,7 +191,7 @@ priv fn dx_vp9(v: [u8], s: VaStep, count: u64, into: u64, kept: [Option<(u64, u6
 priv fn below(v: i32) -> u64 { v.to_u32().to_u64() }
 
 /// About a picture in AV1: `DXVA_PicParams_AV1`. `into` and `kept` are the same as for VP9.
-priv fn dx_av1(v: [u8], s: VaStep, count: u64, into: u64, kept: [Option<(u64, u64, u64)>; 8]) -> Vec<u8> {
+priv fn dx_av1(v: [u8], s: VaStep, into: u64, kept: [Option<(u64, u64, u64)>; 8]) -> Vec<u8> {
     let d: Vec<u8> = Vec.filled(912, 0)
     let (film, told, modes, sorts) = (get32(v, 4), get32(v, 676), get32(v, 708), get32(v, 84))
     set32(mut d, 0, s.w)
@@ -270,7 +270,8 @@ priv fn dx_av1(v: [u8], s: VaStep, count: u64, into: u64, kept: [Option<(u64, u6
             d[902 + i] = v[398 + i]
         }
     }
-    set32(mut d, 908, count)
+    // The others have a number of their own at the end, for asking how it went. Nobody asks, and with AV1, some of NVIDIA's drivers can't
+    // decode if there's one. So it stays 0, as in FFmpeg and GStreamer.
     d
 }
 

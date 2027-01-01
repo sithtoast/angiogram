@@ -31,12 +31,12 @@ Angiogram is a package for [Blood](https://blood-lang.org). Give it the packets 
 | **Decode** MPEG-4 (Xvid, DivX), VC-1 | Blood | chip | Blood | Blood |
 | **Decode** MPEG-2 | macOS | chip | – | – |
 | **Deinterlace** | Blood | Blood | Blood | Blood |
-| **Encode** H.264, HEVC | chip | chip | chip | – |
-| **Encode** AV1 | – | chip | chip | – |
+| **Encode** H.264, HEVC | chip | chip | chip | chip, NVIDIA |
+| **Encode** AV1 | – | chip | chip | chip, NVIDIA |
 
 </details>
 
-*Chip* means the video chip, if it and its driver can do it. *Blood* means that this package does it itself, on the processor. Interlaced H.264 only goes to NVIDIA's chips on Linux, and else to the decoder here. [Video chips](docs/chips.md) has the details, and says what was tried with a real chip and what wasn't.
+*Chip* means the video chip, if it and its driver can do it. *Blood* means that this package does it itself, on the processor. On Windows, only NVIDIA's chips encode here. Interlaced H.264 only goes to NVIDIA's chips on Linux, and else to the decoder here. [Video chips](docs/chips.md) has the details, and says what was tried with a real chip and what wasn't.
 
 ## ADD IT
 
@@ -46,10 +46,10 @@ You need Blood 0.0.22 and one of these:
 |---|---|---|
 | macOS 15 or later | Apple silicon | nothing more |
 | Linux | x86-64 or arm64 | NVIDIA's driver 471 or newer (520 for encoding AV1), or a VA-API driver for AMD or Intel |
-| Windows, tried on 11 | x86-64 | the driver of the graphics card's maker |
+| Windows 10 or 11 | x86-64 | the driver of the graphics card's maker. To encode, NVIDIA's 471.41 or newer (522.25 for AV1) |
 
 ```sh
-blood pkg add github:sithtoast/angiogram@v0.9.0 --allow-ffi \
+blood pkg add github:sithtoast/angiogram@v0.10.0 --allow-ffi \
   --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
   --allow-callback angiogram_nvidia_header --allow-callback angiogram_nvidia_coded \
   --allow-callback angiogram_nvidia_shown
@@ -59,12 +59,12 @@ blood pkg add github:sithtoast/angiogram@v0.9.0 --allow-ffi \
 <summary>What those options are for, and how to write it in <code>package.blood</code> yourself</summary>
 <br>
 
-Blood refuses to add it without them. They allow its calls to macOS, to the drivers on Linux and to Windows, and the functions that those call back, two for macOS and three for NVIDIA. A little C comes with it, as Blood can't call what it only finds at run time: `lib/calls.c` passes calls on to the drivers on Linux, and `lib/windows.c` to Direct3D 11 on Windows.
+Blood refuses to add it without them. They allow its calls to macOS, to the drivers on Linux and to Windows, and the functions that those call back, two for macOS and three for NVIDIA. A little C comes with it, as Blood can't call what it only finds at run time: `lib/calls.c` passes calls on to the drivers on Linux and to NVIDIA's on Windows, and `lib/windows.c` to Direct3D 11 there.
 
 ```blood
 deps: [Dep {
     name: "angiogram"
-    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.9.0" }
+    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.10.0" }
     allow_ffi: true
     allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"]
 }]
@@ -136,7 +136,7 @@ build/decode < in.ts | build/encode out.h264 6000000
 
 ## WHAT IT CAN'T DO
 
-- **Encode on Windows**, or encode HDR or 10 bits anywhere.
+- **Encode on Windows with AMD's or Intel's chips**, or encode HDR or 10 bits anywhere.
 - **Sound, or files** such as MP4 and MPEG-TS. It's for the video stream only.
 - **Resize pictures.**
 - **Turn HDR into plain colour in `open_decoder`.** `open_either` and the decoders that work by themselves do that.

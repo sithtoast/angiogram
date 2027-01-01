@@ -1,13 +1,13 @@
-A test of NVIDIA's video encoder with Angiogram
-===============================================
+A test of NVIDIA's video chips with Angiogram
+=============================================
 
 Thank you for trying this!
 
 Angiogram is an open package for the language Blood that decodes and encodes
 video: https://github.com/sithtoast/angiogram
-On Windows, it can now encode with NVIDIA's chips. So far that has only run
-with a made-up driver, because I have no such card. This program shows
-whether it works with yours.
+On Windows, it can now encode with NVIDIA's chips. H.264 and HEVC worked
+with three real cards, and AV1 with two, but I have no such card myself.
+This test shows whether it all works with yours.
 
 What you need
 -------------
@@ -30,7 +30,8 @@ repository above. test/windows/nvenc/build says how.
 What it does, and what it doesn't
 ---------------------------------
 It draws moving test pictures, encodes them as H.264, HEVC and AV1 with your
-card, decodes them again and compares. It installs nothing, needs no
+card, decodes them again and compares. It also decodes the short test films
+in the folder "films" with the card. It installs nothing, needs no
 administrator, doesn't use the network, and reads none of your files. It only
 writes into its own folder. Delete that folder, and all of it is gone.
 
