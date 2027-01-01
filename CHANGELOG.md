@@ -2,7 +2,7 @@
 
 What's new in each version of Angiogram, newest first. **Breaking** marks what programs that use it have to change.
 
-## Not released yet
+## 0.10.0 (2026-12-31)
 
 - New: on Windows, NVIDIA's chips encode H.264 and HEVC, and from the RTX 40 on also AV1. `open_encoder` uses them by itself, `find_chips` lists them in `encodes`, and `card` chooses one. It needs NVIDIA's driver 471.41 or newer, and 522.25 for AV1.
   - AMD's and Intel's chips don't encode here on Windows yet. `open_encoder` says so.

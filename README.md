@@ -49,7 +49,7 @@ You need Blood 0.0.22 and one of these:
 | Windows 10 or 11 | x86-64 | the driver of the graphics card's maker. To encode, NVIDIA's 471.41 or newer (522.25 for AV1) |
 
 ```sh
-blood pkg add github:sithtoast/angiogram@v0.9.0 --allow-ffi \
+blood pkg add github:sithtoast/angiogram@v0.10.0 --allow-ffi \
   --allow-callback angiogram_got_picture --allow-callback angiogram_got_frame \
   --allow-callback angiogram_nvidia_header --allow-callback angiogram_nvidia_coded \
   --allow-callback angiogram_nvidia_shown
@@ -59,12 +59,12 @@ blood pkg add github:sithtoast/angiogram@v0.9.0 --allow-ffi \
 <summary>What those options are for, and how to write it in <code>package.blood</code> yourself</summary>
 <br>
 
-Blood refuses to add it without them. They allow its calls to macOS, to the drivers on Linux and to Windows, and the functions that those call back, two for macOS and three for NVIDIA. A little C comes with it, as Blood can't call what it only finds at run time: `lib/calls.c` passes calls on to the drivers on Linux, and `lib/windows.c` to Direct3D 11 on Windows.
+Blood refuses to add it without them. They allow its calls to macOS, to the drivers on Linux and to Windows, and the functions that those call back, two for macOS and three for NVIDIA. A little C comes with it, as Blood can't call what it only finds at run time: `lib/calls.c` passes calls on to the drivers on Linux and to NVIDIA's on Windows, and `lib/windows.c` to Direct3D 11 there.
 
 ```blood
 deps: [Dep {
     name: "angiogram"
-    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.9.0" }
+    source: .Git { url: "https://github.com/sithtoast/angiogram", tag: "v0.10.0" }
     allow_ffi: true
     allow_callbacks: ["angiogram_got_picture", "angiogram_got_frame", "angiogram_nvidia_header", "angiogram_nvidia_coded", "angiogram_nvidia_shown"]
 }]
